@@ -430,7 +430,6 @@ impl AppState {
         let windows_snapshot = self.windows.clone();
         let pinned_snapshot = self.config.pinned.clone();
 
-        self.sound.play(SoundKind::Select);
         self.hide_wheel();
 
         match mode {
@@ -497,8 +496,7 @@ impl AppState {
             close_window(win.hwnd);
             self.windows.remove(self.selected_global);
             if self.windows.is_empty() {
-                self.sound.play(SoundKind::Select);
-        self.hide_wheel();
+                self.hide_wheel();
                 return;
             }
             if self.selected_global >= self.windows.len() {
@@ -613,8 +611,7 @@ impl AppState {
         // Clicking outside the wheel cancels in preview mode or commits
         if dist > self.config.outer_radius + 24.0 {
             if button == WM_LBUTTONDOWN || button == WM_RBUTTONDOWN {
-                self.sound.play(SoundKind::Select);
-        self.hide_wheel();
+                self.hide_wheel();
             }
             return;
         }

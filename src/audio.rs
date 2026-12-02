@@ -9,7 +9,6 @@ pub enum SoundKind {
     Open,
     Tick,
     Tab,
-    Select,
 }
 
 pub struct SoundBank {
@@ -18,7 +17,6 @@ pub struct SoundBank {
     wav_open: Vec<u8>,
     wav_tick: Vec<u8>,
     wav_tab: Vec<u8>,
-    wav_select: Vec<u8>,
 }
 
 impl SoundBank {
@@ -30,7 +28,6 @@ impl SoundBank {
             wav_open: synth_open(vol),
             wav_tick: synth_tick(vol),
             wav_tab: synth_tab(vol),
-            wav_select: synth_select(vol),
         }
     }
 
@@ -46,7 +43,6 @@ impl SoundBank {
             self.wav_open = synth_open(vol);
             self.wav_tick = synth_tick(vol);
             self.wav_tab = synth_tab(vol);
-            self.wav_select = synth_select(vol);
         }
     }
 
@@ -58,7 +54,6 @@ impl SoundBank {
             SoundKind::Open => &self.wav_open,
             SoundKind::Tick => &self.wav_tick,
             SoundKind::Tab => &self.wav_tab,
-            SoundKind::Select => &self.wav_select,
         };
         if buf.len() <= 44 {
             return;
@@ -160,23 +155,6 @@ fn synth_tab(volume: f32) -> Vec<u8> {
         let fade_in = (t / 0.0015).min(1.0);
         let env = fade_in * (-t * 145.0).exp();
         samples.push(phase.sin() * env * 0.34);
-    }
-    build_wav(&samples, volume)
-}
-
-fn synth_select(volume: f32) -> Vec<u8> {
-    let n = (SAMPLE_RATE * 42) / 1000;
-    let mut samples = Vec::with_capacity(n);
-    let mut phase = 0.0f32;
-    for i in 0..n {
-        let t = i as f32 / SAMPLE_RATE as f32;
-        let u = i as f32 / n as f32;
-        let freq = 380.0 + (220.0 - 380.0) * u;
-        phase += TAU * freq / SAMPLE_RATE as f32;
-        let fade_in = (t / 0.002).min(1.0);
-        let env = fade_in * (-t * 72.0).exp();
-        let sig = phase.sin() * 0.78 + (phase * 2.0).sin() * 0.22;
-        samples.push(sig * env * 0.40);
     }
     build_wav(&samples, volume)
 }
