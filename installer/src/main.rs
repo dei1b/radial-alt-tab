@@ -266,7 +266,7 @@ fn perform_install(opts: &InstallOptions) -> Result<PathBuf, String> {
             &target_exe,
             &dir,
             &icon_path,
-            "GTA-style 144Hz radial Alt+Tab window switcher",
+            "GTA-style radial Alt+Tab window switcher",
         )?;
     }
 
@@ -276,7 +276,7 @@ fn perform_install(opts: &InstallOptions) -> Result<PathBuf, String> {
             &target_exe,
             &dir,
             &icon_path,
-            "GTA-style 144Hz radial Alt+Tab window switcher",
+            "GTA-style radial Alt+Tab window switcher",
         )?;
     }
 
@@ -750,7 +750,7 @@ impl SetupUi {
                 rt.DrawText(&title, &self.fmt_title, &rect(100.0, 24.0, WIN_W - 24.0, 54.0), wb, Default::default(), Default::default());
             }
             if let Some(ref mb) = muted {
-                let sub = to_wide(&format!("v{APP_VERSION}  ·  GTA-Style 144Hz Window Switcher"));
+                let sub = to_wide(&format!("v{APP_VERSION}  ·  GTA-Style Radial Window Switcher"));
                 rt.DrawText(&sub, &self.fmt_subtitle, &rect(100.0, 54.0, WIN_W - 24.0, 76.0), mb, Default::default(), Default::default());
             }
 

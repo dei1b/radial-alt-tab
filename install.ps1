@@ -114,7 +114,7 @@ $sc = $wsh.CreateShortcut($shortcutPath)
 $sc.TargetPath = $targetExe
 $sc.WorkingDirectory = $installDir
 $sc.IconLocation = "$iconPath,0"
-$sc.Description = "GTA-style 144Hz radial Alt+Tab window switcher"
+$sc.Description = "GTA-style radial Alt+Tab window switcher"
 $sc.Save()
 
 # Register in Windows Settings -> Apps -> Installed apps (HKCU Uninstall key)

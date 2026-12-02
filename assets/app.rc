@@ -14,7 +14,7 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "CompanyName", "dei1b"
-            VALUE "FileDescription", "Radial Alt-Tab - GTA-style 144Hz Window Switcher"
+            VALUE "FileDescription", "Radial Alt-Tab - GTA-style Radial Window Switcher"
             VALUE "FileVersion", "0.1.0.0"
             VALUE "InternalName", "RadialAltTab"
             VALUE "OriginalFilename", "RadialAltTab.exe"
