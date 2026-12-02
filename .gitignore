@@ -1,4 +1,6 @@
 /target/
+/installer/target/
+/dist/
 *.exe
 *.pdb
 *.log
