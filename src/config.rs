@@ -39,6 +39,12 @@ pub struct AppConfig {
     pub mouse_aim: bool,
     #[serde(default = "default_deadzone")]
     pub mouse_deadzone: f32,
+    #[serde(default = "default_true")]
+    pub sound_enabled: bool,
+    #[serde(default = "default_sound_volume")]
+    pub sound_volume: f32,
+    #[serde(default = "default_hotkey")]
+    pub trigger_hotkey: String,
     #[serde(default)]
     pub pinned: Vec<PinnedApp>,
 }
@@ -67,6 +73,12 @@ fn default_true() -> bool {
 fn default_deadzone() -> f32 {
     28.0
 }
+fn default_sound_volume() -> f32 {
+    0.45
+}
+fn default_hotkey() -> String {
+    "alt_tab".to_string()
+}
 
 impl Default for AppConfig {
     fn default() -> Self {
@@ -80,6 +92,9 @@ impl Default for AppConfig {
             blur_radius: default_blur_radius(),
             mouse_aim: true,
             mouse_deadzone: default_deadzone(),
+            sound_enabled: true,
+            sound_volume: default_sound_volume(),
+            trigger_hotkey: default_hotkey(),
             pinned: Vec::new(),
         }
     }
@@ -102,10 +117,11 @@ pub fn load_config() -> AppConfig {
     if let Ok(data) = fs::read_to_string(&path) {
         if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&data) {
             cfg.slots_per_wheel = cfg.slots_per_wheel.clamp(4, 12);
-            cfg.outer_radius = cfg.outer_radius.clamp(180.0, 420.0);
+            cfg.outer_radius = cfg.outer_radius.clamp(180.0, 360.0);
             cfg.inner_radius = cfg.inner_radius.clamp(80.0, cfg.outer_radius - 60.0);
             cfg.backdrop_opacity = cfg.backdrop_opacity.clamp(0.10, 0.90);
             cfg.blur_radius = cfg.blur_radius.clamp(0.0, 36.0);
+            cfg.sound_volume = cfg.sound_volume.clamp(0.0, 1.0);
             return cfg;
         }
     }

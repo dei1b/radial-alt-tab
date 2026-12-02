@@ -1,13 +1,16 @@
+use crate::audio::{SoundBank, SoundKind};
 use crate::config::{
     config_dir, is_autostart_enabled, load_config, save_config, set_autostart, AppConfig, PinnedApp,
 };
 use crate::hook::{
-    is_alt_triggered, set_wheel_active, KeyboardHook, WM_RADIAL_CANCEL, WM_RADIAL_CLOSE_WINDOW,
-    WM_RADIAL_COMMIT, WM_RADIAL_SELECT_SLOT, WM_RADIAL_SWITCH_MODE, WM_RADIAL_TAB,
+    is_alt_triggered, is_trigger_modifier_held, set_trigger_hotkey, set_wheel_active, KeyboardHook,
+    WM_RADIAL_CANCEL, WM_RADIAL_CLOSE_WINDOW, WM_RADIAL_COMMIT, WM_RADIAL_OPEN_PREVIEW,
+    WM_RADIAL_RELOAD_CONFIG, WM_RADIAL_SELECT_SLOT, WM_RADIAL_SWITCH_MODE, WM_RADIAL_TAB,
     WM_RADIAL_TOGGLE_PIN, WM_TRAY_ICON,
 };
 use crate::icons::IconCache;
 use crate::renderer::{shortest_angle_diff, RenderState, SlotRenderItem, WheelMode, WheelRenderer};
+use crate::settings_ui;
 use crate::windows_enum::{
     activate_or_launch_pinned, activate_window, close_window, enumerate_windows, WindowItem,
 };
@@ -27,7 +30,6 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::ProcessStatus::K32EmptyWorkingSet;
 use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_MENU};
 use windows::Win32::UI::Shell::{
     ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
     NOTIFYICONDATAW,
@@ -48,6 +50,7 @@ const TIMER_IDLE_TRIM: usize = 2;
 const TRAY_ID: u32 = 1001;
 
 const MENU_SHOW_WHEEL: usize = 2001;
+const MENU_SETTINGS: usize = 2006;
 const MENU_OPEN_CONFIG: usize = 2002;
 const MENU_RELOAD_CONFIG: usize = 2003;
 const MENU_AUTOSTART: usize = 2004;
@@ -149,6 +152,7 @@ struct AppState {
     config: AppConfig,
     renderer: WheelRenderer,
     icon_cache: IconCache,
+    sound: SoundBank,
     tray_icon: windows::Win32::UI::WindowsAndMessaging::HICON,
 
     visible: bool,
@@ -174,6 +178,8 @@ struct AppState {
 impl AppState {
     fn new(hwnd: HWND) -> Result<Self, String> {
         let config = load_config();
+        set_trigger_hotkey(&config.trigger_hotkey);
+        let sound = SoundBank::new(config.sound_enabled, config.sound_volume);
         let renderer = WheelRenderer::new()?;
         let icon_cache = IconCache::new();
         let tray_icon = create_tray_icon();
@@ -183,6 +189,7 @@ impl AppState {
             config,
             renderer,
             icon_cache,
+            sound,
             tray_icon,
             visible: false,
             preview_mode: false,
@@ -290,6 +297,7 @@ impl AppState {
         // Present first GPU frame immediately (no VSync wait) before showing window
         self.needs_redraw = true;
         self.render_now(false);
+        self.sound.play(SoundKind::Open);
 
         unsafe {
             let _ = SetWindowPos(
@@ -381,6 +389,7 @@ impl AppState {
         }
         self.mouse_aim_engaged = false;
         self.needs_redraw = true;
+        self.sound.play(SoundKind::Tick);
     }
 
     fn switch_mode(&mut self, mode: WheelMode) {
@@ -398,6 +407,7 @@ impl AppState {
         }
         self.preload_current_icons();
         self.needs_redraw = true;
+        self.sound.play(SoundKind::Tab);
     }
 
     fn select_slot_on_page(&mut self, slot: usize, commit_immediately: bool) {
@@ -420,6 +430,7 @@ impl AppState {
         let windows_snapshot = self.windows.clone();
         let pinned_snapshot = self.config.pinned.clone();
 
+        self.sound.play(SoundKind::Select);
         self.hide_wheel();
 
         match mode {
@@ -474,6 +485,7 @@ impl AppState {
                 }
             }
         }
+        self.sound.play(SoundKind::Tab);
         self.needs_redraw = true;
     }
 
@@ -485,7 +497,8 @@ impl AppState {
             close_window(win.hwnd);
             self.windows.remove(self.selected_global);
             if self.windows.is_empty() {
-                self.hide_wheel();
+                self.sound.play(SoundKind::Select);
+        self.hide_wheel();
                 return;
             }
             if self.selected_global >= self.windows.len() {
@@ -565,6 +578,7 @@ impl AppState {
         if candidate < self.current_list_len() && candidate != self.selected_global {
             self.selected_global = candidate;
             self.needs_redraw = true;
+            self.sound.play(SoundKind::Tick);
         }
     }
 
@@ -599,7 +613,8 @@ impl AppState {
         // Clicking outside the wheel cancels in preview mode or commits
         if dist > self.config.outer_radius + 24.0 {
             if button == WM_LBUTTONDOWN || button == WM_RBUTTONDOWN {
-                self.hide_wheel();
+                self.sound.play(SoundKind::Select);
+        self.hide_wheel();
             }
             return;
         }
@@ -627,13 +642,10 @@ impl AppState {
             return false;
         }
 
-        // Safety check: if Alt-triggered and Alt is no longer physically held, commit!
-        if is_alt_triggered() && !self.preview_mode {
-            let alt_still_down = unsafe { (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 };
-            if !alt_still_down {
-                self.commit();
-                return false;
-            }
+        // Safety check: if trigger modifier is no longer physically held, commit!
+        if is_alt_triggered() && !self.preview_mode && !is_trigger_modifier_held() {
+            self.commit();
+            return false;
         }
 
         self.update_mouse_aim();
@@ -815,12 +827,28 @@ impl AppState {
         }
     }
 
+    fn reload_config(&mut self) {
+        self.config = load_config();
+        set_trigger_hotkey(&self.config.trigger_hotkey);
+        self.sound
+            .rebuild(self.config.sound_enabled, self.config.sound_volume);
+        if self.visible && (!self.config.blur_backdrop || self.config.blur_radius <= 0.5) {
+            self.renderer.clear_backdrop();
+        }
+        self.preload_current_icons();
+        if self.visible {
+            self.needs_redraw = true;
+        }
+    }
+
     fn show_tray_menu(&mut self) {
         unsafe {
             let Ok(hmenu) = CreatePopupMenu() else {
                 return;
             };
             let _ = AppendMenuW(hmenu, MF_STRING, MENU_SHOW_WHEEL, w!("Show Radial Wheel"));
+            let _ = AppendMenuW(hmenu, MF_STRING, MENU_SETTINGS, w!("Settings..."));
+            let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(hmenu, MF_STRING, MENU_OPEN_CONFIG, w!("Open Config Folder"));
             let _ = AppendMenuW(hmenu, MF_STRING, MENU_RELOAD_CONFIG, w!("Reload Config"));
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -854,6 +882,9 @@ impl AppState {
                     set_wheel_active(true, false);
                     self.open_wheel(false, true);
                 }
+                MENU_SETTINGS => {
+                    settings_ui::open_settings_window(self.hwnd);
+                }
                 MENU_OPEN_CONFIG => {
                     let dir = config_dir();
                     let _ = std::fs::create_dir_all(&dir);
@@ -868,8 +899,7 @@ impl AppState {
                     );
                 }
                 MENU_RELOAD_CONFIG => {
-                    self.config = load_config();
-                    self.preload_current_icons();
+                    self.reload_config();
                 }
                 MENU_AUTOSTART => {
                     let enabled = is_autostart_enabled();
@@ -1015,6 +1045,17 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             });
             LRESULT(0)
         }
+        WM_RADIAL_RELOAD_CONFIG => {
+            with_state(|s| s.reload_config());
+            LRESULT(0)
+        }
+        WM_RADIAL_OPEN_PREVIEW => {
+            with_state(|s| {
+                set_wheel_active(true, false);
+                s.open_wheel(false, true);
+            });
+            LRESULT(0)
+        }
         WM_TIMER => {
             if wparam.0 == TIMER_IDLE_TRIM {
                 with_state(|s| s.trim_idle_memory());
@@ -1059,6 +1100,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
         WM_DESTROY => {
+            settings_ui::close_settings_window();
             remove_tray_icon(hwnd);
             STATE.with(|cell| {
                 if let Some(state) = cell.borrow_mut().take() {
@@ -1072,7 +1114,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     }
 }
 
-pub fn run_app(open_preview_on_start: bool) -> Result<(), String> {
+pub fn run_app(open_preview_on_start: bool, open_settings_on_start: bool) -> Result<(), String> {
     unsafe {
         let hinstance: HINSTANCE = GetModuleHandleW(None)
             .map_err(|e| format!("GetModuleHandleW failed: {e}"))?
@@ -1125,6 +1167,9 @@ pub fn run_app(open_preview_on_start: bool) -> Result<(), String> {
                 set_wheel_active(true, false);
                 s.open_wheel(false, true);
             });
+        }
+        if open_settings_on_start {
+            settings_ui::open_settings_window(hwnd);
         }
 
         let is_visible_now = || -> bool {

@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audio;
 mod config;
 mod hook;
 mod icons;
 mod overlay;
 mod renderer;
+mod settings_ui;
 mod windows_enum;
 
 use windows::core::w;
@@ -17,10 +19,19 @@ use windows::Win32::UI::HiDpi::{
 
 fn main() {
     let preview = std::env::args().any(|a| a == "--preview");
+    let open_settings = std::env::args().any(|a| a == "--settings");
+    let settings_only = std::env::args().any(|a| a == "--settings-only");
 
     unsafe {
         // Ensure crisp rendering on high-DPI / multi-monitor setups
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+        if settings_only {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            settings_ui::run_settings_standalone();
+            CoUninitialize();
+            return;
+        }
 
         // Enforce single instance
         let mutex = CreateMutexW(None, false, w!("Local\\RadialAltTabSingleInstanceMutex"));
@@ -31,7 +42,7 @@ fn main() {
             }
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
 
-            if let Err(e) = overlay::run_app(preview) {
+            if let Err(e) = overlay::run_app(preview, open_settings) {
                 eprintln!("Radial Alt-Tab error: {e}");
             }
 

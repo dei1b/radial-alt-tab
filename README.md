@@ -1,10 +1,13 @@
 # Radial Alt-Tab
 
-A native, ultra-lightweight GTA-style radial weapon wheel `Alt+Tab` window switcher for Windows 10 & 11 — written in Rust with GPU-accelerated Direct3D 11, Direct2D 1.1, DirectWrite, and DirectComposition locked to your monitor's native refresh rate (60/120/144/240 Hz VSync).
+A native, ultra-lightweight GTA-style radial weapon wheel `Alt+Tab` window switcher for Windows 10 & 11 — written in Rust with GPU-accelerated Direct3D 11, Direct2D 1.1, DirectWrite, and DirectComposition locked to your monitor's native refresh rate (VSync).
 
 ## Features
-- **GTA Weapon-Wheel Layout**: 8-wedge obsidian radial ring with luminous blue highlight sweep, directional inner hub glow, and smooth per-slot icon hover scaling.
-- **Native 144 Hz+ GPU Rendering**: Direct3D 11 + Direct2D 1.1 + DirectComposition flip-model swapchain locked to hardware VSync (`Present(1, 0)` + `DwmFlush`) with **0% idle CPU** and **~1.8 MB idle Working Set**.
+- **GTA Weapon-Wheel Layout**: Obsidian radial ring with luminous blue highlight sweep, directional inner hub glow, and smooth per-slot icon hover scaling.
+- **Native VSync GPU Rendering**: Direct3D 11 + Direct2D 1.1 + DirectComposition flip-model swapchain locked to your monitor's refresh rate with **0% idle CPU** and **~1.8 MB idle Working Set**.
+- **In-App Settings UI**: Right-click the tray icon → **Settings...** to visually customize accent color (8 swatches), blur radius, backdrop dim, wheel size, slot count (`6`/`8`/`10`/`12`), trigger hotkey, mouse aim, sound effects, and Windows startup.
+- **Optional GTA-Style Sound Effects**: Synthesized zero-dependency open, tick, tab, and select audio feedback with adjustable volume.
+- **Customizable Trigger Hotkeys**: Choose between `Alt+Tab`, `Alt+` `, `Caps Lock`, or `Alt+Space`.
 - **Subtle Desktop Blur**: Fast, tunable Gaussian blur behind the wheel so your open windows softly show through.
 - **APPS & PINNED Modes**: Switch between live open windows (`Q`) and pinned favorite apps (`E`) — selecting an unrunning pinned app launches it.
 - **High-DPI Icon Support**: Crisp icons for both classic Win32 and UWP / Microsoft Store apps (`IShellItemImageFactory` + WIC fallback).
@@ -14,9 +17,9 @@ A native, ultra-lightweight GTA-style radial weapon wheel `Alt+Tab` window switc
 
 | Action | Control |
 |---|---|
-| Open wheel & cycle forward | Hold `Alt` + tap `Tab` |
+| Open wheel & cycle forward | Hold `Alt` + tap `Tab` (or custom trigger hotkey) |
 | Cycle backward | Hold `Alt` + `Shift+Tab` |
-| GTA-style radial aim | Move mouse while holding `Alt` |
+| GTA-style radial aim | Move mouse while holding trigger key |
 | Switch to selected app | Release `Alt` (or Left-Click wedge) |
 | Quick pick slot 1–8 | Press `1`–`8` while wheel is open |
 | Switch between **APPS** and **PINNED** | Press `Q` / `E` (or click the tabs in the center hub) |
@@ -28,12 +31,15 @@ A native, ultra-lightweight GTA-style radial weapon wheel `Alt+Tab` window switc
 
 Right-click the radial wheel icon in the Windows system tray to:
 - **Show Radial Wheel** (interactive preview mode)
+- **Settings...** (open the visual Settings window)
 - **Open Config Folder** (`%APPDATA%\RadialAltTab\config.json`)
 - **Reload Config**
 - **Start with Windows** (toggle auto-start on login)
 - **Exit Radial Alt-Tab**
 
-## Customization (`%APPDATA%\RadialAltTab\config.json`)
+## Configuration (`%APPDATA%\RadialAltTab\config.json`)
+
+All options can be configured via **Tray → Settings...** or edited directly:
 
 ```json
 {
@@ -46,6 +52,9 @@ Right-click the radial wheel icon in the Windows system tray to:
   "blur_radius": 8.0,
   "mouse_aim": true,
   "mouse_deadzone": 28.0,
+  "sound_enabled": true,
+  "sound_volume": 0.45,
+  "trigger_hotkey": "alt_tab",
   "pinned": []
 }
 ```
@@ -55,10 +64,10 @@ Right-click the radial wheel icon in the Windows system tray to:
 Requires Rust (`x86_64-pc-windows-msvc`) and Visual Studio Build Tools on Windows:
 
 ```powershell
-cargo build --release
+.\build-release.ps1
 ```
 
-Output binary: `target\release\radial-alt-tab.exe`
+Outputs `dist\RadialAltTab-Setup.exe` and `dist\RadialAltTab-Portable.exe`.
 
 ## Notes
 - **Elevated (Administrator) windows**: Due to Windows UIPI security rules, if an Administrator window currently has focus, a non-elevated keyboard hook cannot intercept `Alt+Tab` while inside that window. Run the executable as Administrator if you frequently switch away from elevated terminals/tools.
