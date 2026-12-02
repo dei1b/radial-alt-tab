@@ -60,11 +60,22 @@ impl IconCache {
     }
 
     fn load_icon(&self, hwnd_raw: isize, exe_path: &str, aumid: Option<&str>) -> Option<IconData> {
-        // 1. UWP / Packaged App via shell:AppsFolder\<AUMID>
+        // 0. UWP / Packaged App via shell:AppsFolder\<AUMID> (high-res crisp tile icon)
         if let Some(id) = aumid {
             let parse = format!("shell:AppsFolder\\{}", id);
             if let Some(data) = load_via_shell_item(&parse, 96) {
                 return Some(data);
+            }
+        }
+
+        // 1. Custom per-window HICON (PWAs, Electron, Java, Python) via WIC
+        if hwnd_raw != 0 {
+            if let Some(hicon) = get_custom_window_hicon(HWND(hwnd_raw as *mut _)) {
+                if let Some(ref wic) = self.wic {
+                    if let Some(data) = hicon_to_pbgra(wic, hicon) {
+                        return Some(data);
+                    }
+                }
             }
         }
 
@@ -75,7 +86,7 @@ impl IconCache {
             }
         }
 
-        // 3. Fallback: window's HICON via WIC
+        // 3. Fallback: window/class HICON via WIC
         if hwnd_raw != 0 {
             if let Some(hicon) = get_window_hicon(HWND(hwnd_raw as *mut _)) {
                 if let Some(ref wic) = self.wic {
@@ -161,7 +172,8 @@ fn hbitmap_to_pbgra(hbitmap: HBITMAP) -> Option<IconData> {
             return None;
         }
 
-        // Check whether alpha channel is populated; premultiply BGRA for Direct2D
+        // Check whether alpha channel is populated; IShellItemImageFactory returns straight alpha,
+        // so premultiply BGRA unconditionally whenever alpha is present.
         let mut any_alpha = false;
         for chunk in pixels.chunks_exact(4) {
             if chunk[3] != 0 {
@@ -171,22 +183,11 @@ fn hbitmap_to_pbgra(hbitmap: HBITMAP) -> Option<IconData> {
         }
 
         if any_alpha {
-            // Check if already premultiplied (any RGB > A means straight alpha)
-            let mut is_straight = false;
-            for chunk in pixels.chunks_exact(4) {
-                let a = chunk[3];
-                if chunk[0] > a || chunk[1] > a || chunk[2] > a {
-                    is_straight = true;
-                    break;
-                }
-            }
-            if is_straight {
-                for chunk in pixels.chunks_exact_mut(4) {
-                    let a = chunk[3] as u32;
-                    chunk[0] = ((chunk[0] as u32 * a + 127) / 255) as u8;
-                    chunk[1] = ((chunk[1] as u32 * a + 127) / 255) as u8;
-                    chunk[2] = ((chunk[2] as u32 * a + 127) / 255) as u8;
-                }
+            for chunk in pixels.chunks_exact_mut(4) {
+                let a = chunk[3] as u32;
+                chunk[0] = ((chunk[0] as u32 * a + 127) / 255) as u8;
+                chunk[1] = ((chunk[1] as u32 * a + 127) / 255) as u8;
+                chunk[2] = ((chunk[2] as u32 * a + 127) / 255) as u8;
             }
         } else {
             // Legacy 24-bit bitmap with zeroed alpha byte: make opaque
@@ -203,7 +204,7 @@ fn hbitmap_to_pbgra(hbitmap: HBITMAP) -> Option<IconData> {
     }
 }
 
-fn get_window_hicon(hwnd: HWND) -> Option<HICON> {
+pub fn get_window_hicon(hwnd: HWND) -> Option<HICON> {
     unsafe {
         for kind in [ICON_BIG, ICON_SMALL2] {
             let mut result: usize = 0;
@@ -213,7 +214,7 @@ fn get_window_hicon(hwnd: HWND) -> Option<HICON> {
                 WPARAM(kind as usize),
                 LPARAM(96),
                 SMTO_ABORTIFHUNG,
-                80,
+                35,
                 Some(&mut result),
             );
             if ok.0 != 0 && result != 0 {
@@ -228,6 +229,25 @@ fn get_window_hicon(hwnd: HWND) -> Option<HICON> {
         let cls_sm = GetClassLongPtrW(hwnd, GCLP_HICONSM);
         if cls_sm != 0 {
             return Some(HICON(cls_sm as *mut _));
+        }
+        None
+    }
+}
+
+pub fn get_custom_window_hicon(hwnd: HWND) -> Option<HICON> {
+    unsafe {
+        let mut result: usize = 0;
+        let ok = SendMessageTimeoutW(
+            hwnd,
+            WM_GETICON,
+            WPARAM(ICON_BIG as usize),
+            LPARAM(96),
+            SMTO_ABORTIFHUNG,
+            35,
+            Some(&mut result),
+        );
+        if ok.0 != 0 && result != 0 {
+            return Some(HICON(result as *mut _));
         }
         None
     }

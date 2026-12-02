@@ -9,13 +9,14 @@ mod renderer;
 mod settings_ui;
 mod windows_enum;
 
-use windows::core::w;
-use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
 
 fn main() {
     let preview = std::env::args().any(|a| a == "--preview");
@@ -33,11 +34,23 @@ fn main() {
             return;
         }
 
-        // Enforce single instance
+        // Enforce single instance; if already running, surface Settings or Preview in existing instance
         let mutex = CreateMutexW(None, false, w!("Local\\RadialAltTabSingleInstanceMutex"));
         if let Ok(handle) = mutex {
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 let _ = CloseHandle(handle);
+                if let Ok(existing) =
+                    FindWindowW(w!("RadialAltTabOverlayClass"), PCWSTR::null())
+                {
+                    if !existing.0.is_null() {
+                        let msg = if preview {
+                            hook::WM_RADIAL_OPEN_PREVIEW
+                        } else {
+                            hook::WM_RADIAL_OPEN_SETTINGS
+                        };
+                        let _ = PostMessageW(existing, msg, WPARAM(0), LPARAM(0));
+                    }
+                }
                 return;
             }
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);

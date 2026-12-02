@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 use windows::core::{w, Interface, PCWSTR};
-use windows::Win32::Foundation::{CloseHandle, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
     D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_F,
@@ -33,7 +33,8 @@ use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_D
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
-    EndPaint, InvalidateRect, SelectObject, HBRUSH, HDC, PAINTSTRUCT, SRCCOPY,
+    EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, SelectObject, HBRUSH, HDC,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER,
@@ -53,13 +54,13 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Shell::{IShellLinkW, ShellExecuteW, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    FindWindowW, GetClientRect, GetMessageW, GetSystemMetrics, GetWindowThreadProcessId,
-    LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassExW, SendMessageW,
-    ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, ICON_BIG, ICON_SMALL, IDC_ARROW,
-    IDC_HAND, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SETICON, WNDCLASSEXW,
-    WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect,
+    GetCursorPos, GetMessageW, GetWindowThreadProcessId, LoadCursorW, LoadIconW, PostMessageW,
+    PostQuitMessage, RegisterClassExW, SendMessageW, SetWindowPos, ShowWindow, TranslateMessage,
+    CS_HREDRAW, CS_VREDRAW, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, MSG, SWP_NOACTIVATE,
+    SWP_NOZORDER, SW_SHOW, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SETICON, WNDCLASSEXW, WS_CAPTION,
+    WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
 
 const APP_BYTES: &[u8] = include_bytes!("../../target/release/radial-alt-tab.exe");
@@ -109,9 +110,9 @@ fn desktop_shortcut_path() -> PathBuf {
         .join(format!("{APP_NAME}.lnk"))
 }
 
-fn stop_running_app() {
+fn stop_window_class(class_name: &str) {
     unsafe {
-        let cls = to_wide_null("RadialAltTabOverlayClass");
+        let cls = to_wide_null(class_name);
         let hwnd = FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR::null()).unwrap_or_default();
         if !hwnd.0.is_null() {
             let mut pid = 0u32;
@@ -119,17 +120,22 @@ fn stop_running_app() {
             let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
             if pid != 0 {
                 if let Ok(proc) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid) {
-                    let wait = WaitForSingleObject(proc, 700);
+                    let wait = WaitForSingleObject(proc, 900);
                     if wait.0 != 0 {
                         let _ = TerminateProcess(proc, 0);
-                        let _ = WaitForSingleObject(proc, 500);
+                        let _ = WaitForSingleObject(proc, 600);
                     }
                     let _ = CloseHandle(proc);
                 }
             }
-            std::thread::sleep(Duration::from_millis(150));
+            std::thread::sleep(Duration::from_millis(180));
         }
     }
+}
+
+fn stop_running_app() {
+    stop_window_class("RadialAltTabSettingsClass");
+    stop_window_class("RadialAltTabOverlayClass");
 }
 
 fn create_shortcut(
@@ -231,12 +237,15 @@ fn perform_install(opts: &InstallOptions) -> Result<PathBuf, String> {
     fs::create_dir_all(&dir).map_err(|e| format!("Could not create install folder: {e}"))?;
 
     let target_exe = dir.join("RadialAltTab.exe");
+    let old_exe = dir.join("RadialAltTab.exe.old");
     let icon_path = dir.join("RadialAltTab.ico");
     let uninstaller_exe = dir.join("Uninstall.exe");
 
+    let _ = fs::remove_file(&old_exe);
+
     // Retry briefly in case Windows is still releasing the file handle after closing old app
     let mut last_err = None;
-    for _ in 0..8 {
+    for _ in 0..12 {
         match fs::write(&target_exe, APP_BYTES) {
             Ok(_) => {
                 last_err = None;
@@ -244,7 +253,16 @@ fn perform_install(opts: &InstallOptions) -> Result<PathBuf, String> {
             }
             Err(e) => {
                 last_err = Some(e);
-                std::thread::sleep(Duration::from_millis(150));
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+    }
+    if last_err.is_some() && target_exe.exists() {
+        // Windows allows renaming a mapped executable aside so the new binary can be written cleanly
+        if fs::rename(&target_exe, &old_exe).is_ok() {
+            match fs::write(&target_exe, APP_BYTES) {
+                Ok(_) => last_err = None,
+                Err(e) => last_err = Some(e),
             }
         }
     }
@@ -256,7 +274,8 @@ fn perform_install(opts: &InstallOptions) -> Result<PathBuf, String> {
 
     if let Ok(current_exe) = std::env::current_exe() {
         if current_exe != uninstaller_exe {
-            let _ = fs::copy(&current_exe, &uninstaller_exe);
+            fs::copy(&current_exe, &uninstaller_exe)
+                .map_err(|e| format!("Could not install Uninstall.exe: {e}"))?;
         }
     }
 
@@ -981,6 +1000,30 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             });
             LRESULT(0)
         }
+        WM_DPICHANGED => {
+            let new_dpi = (wparam.0 & 0xFFFF) as f32;
+            let suggested = lparam.0 as *const RECT;
+            with_ui(|ui| {
+                if new_dpi > 0.0 {
+                    ui.dpi_scale = new_dpi / 96.0;
+                }
+                ui.rt = None;
+                if !suggested.is_null() {
+                    let r = &*suggested;
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        r.left,
+                        r.top,
+                        r.right - r.left,
+                        r.bottom - r.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                ui.invalidate();
+            });
+            LRESULT(0)
+        }
         WM_SETCURSOR => {
             let mut is_hand = false;
             with_ui(|ui| {
@@ -1031,17 +1074,21 @@ fn main() {
     }
 
     if silent {
-        if uninstall {
-            let _ = perform_uninstall();
+        let res = if uninstall {
+            perform_uninstall()
         } else {
-            let _ = perform_install(&InstallOptions {
+            perform_install(&InstallOptions {
                 start_menu: true,
                 desktop: false,
                 autostart: true,
                 launch_after: false,
-            });
-        }
+            })
+            .map(|_| ())
+        };
         unsafe { CoUninitialize(); }
+        if res.is_err() {
+            std::process::exit(1);
+        }
         return;
     }
 
@@ -1092,6 +1139,24 @@ fn main() {
         )
         .unwrap();
 
+        let mut cursor = POINT::default();
+        let _ = GetCursorPos(&mut cursor);
+        let hmon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let work = if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            mi.rcWork
+        } else {
+            RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            }
+        };
+
         let dpi = GetDpiForWindow(hwnd).max(96);
         let scale = dpi as f32 / 96.0;
         let mut wr = RECT {
@@ -1103,17 +1168,9 @@ fn main() {
         let _ = AdjustWindowRectExForDpi(&mut wr, style, false, ex_style, dpi);
         let ww = wr.right - wr.left;
         let wh = wr.bottom - wr.top;
-        let sx = (GetSystemMetrics(SM_CXSCREEN) - ww) / 2;
-        let sy = (GetSystemMetrics(SM_CYSCREEN) - wh) / 2;
-        let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowPos(
-            hwnd,
-            None,
-            sx,
-            sy,
-            ww,
-            wh,
-            windows::Win32::UI::WindowsAndMessaging::SWP_NOZORDER,
-        );
+        let sx = work.left + ((work.right - work.left) - ww) / 2;
+        let sy = work.top + ((work.bottom - work.top) - wh) / 2;
+        let _ = SetWindowPos(hwnd, None, sx, sy, ww, wh, SWP_NOZORDER);
 
         // Dark mode titlebar on Windows 10/11
         let dark: u32 = 1;

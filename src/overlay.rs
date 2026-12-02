@@ -3,8 +3,9 @@ use crate::config::{
     config_dir, is_autostart_enabled, load_config, save_config, set_autostart, AppConfig, PinnedApp,
 };
 use crate::hook::{
-    is_alt_triggered, is_trigger_modifier_held, set_trigger_hotkey, set_wheel_active, KeyboardHook,
-    WM_RADIAL_CANCEL, WM_RADIAL_CLOSE_WINDOW, WM_RADIAL_COMMIT, WM_RADIAL_OPEN_PREVIEW,
+    clear_wheel_if_session, current_session_id, is_alt_triggered, is_trigger_modifier_held,
+    set_slots_per_wheel, set_trigger_hotkey, start_manual_session, KeyboardHook, WM_RADIAL_CANCEL,
+    WM_RADIAL_CLOSE_WINDOW, WM_RADIAL_COMMIT, WM_RADIAL_OPEN_PREVIEW, WM_RADIAL_OPEN_SETTINGS,
     WM_RADIAL_RELOAD_CONFIG, WM_RADIAL_SELECT_SLOT, WM_RADIAL_SWITCH_MODE, WM_RADIAL_TAB,
     WM_RADIAL_TOGGLE_PIN, WM_TRAY_ICON,
 };
@@ -17,6 +18,7 @@ use crate::windows_enum::{
 use std::cell::RefCell;
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -29,7 +31,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::ProcessStatus::K32EmptyWorkingSet;
 use windows::Win32::System::Threading::GetCurrentProcess;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::{
     ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
     NOTIFYICONDATAW,
@@ -37,17 +39,21 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
-    KillTimer, LoadCursorW, PeekMessageW, PostQuitMessage, RegisterClassExW, SetForegroundWindow,
-    SetTimer, SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
-    HWND_TOPMOST, ICONINFO, IDC_ARROW, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
-    PM_REMOVE, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-    WM_MOUSEWHEEL, WM_PAINT, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    KillTimer, LoadCursorW, PeekMessageW, PostQuitMessage, RegisterClassExW,
+    RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow,
+    TrackPopupMenu, TranslateMessage, CS_HREDRAW, CS_VREDRAW, HICON, HWND_TOPMOST, ICONINFO,
+    IDC_ARROW, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, PM_REMOVE, SWP_HIDEWINDOW,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_DESTROY,
+    WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEWHEEL, WM_PAINT, WM_QUIT,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const TIMER_IDLE_TRIM: usize = 2;
 const TRAY_ID: u32 = 1001;
+const MAX_PINNED_APPS: usize = 24;
+
+static WM_TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
 const MENU_SHOW_WHEEL: usize = 2001;
 const MENU_SETTINGS: usize = 2006;
@@ -84,8 +90,9 @@ fn create_tray_icon() -> windows::Win32::UI::WindowsAndMessaging::HICON {
             ..Default::default()
         };
         let mut bits: *mut c_void = std::ptr::null_mut();
-        let hbm_color = CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
-            .expect("CreateDIBSection failed");
+        let Ok(hbm_color) = CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            return HICON::default();
+        };
 
         if !bits.is_null() {
             let pixels = std::slice::from_raw_parts_mut(bits as *mut u8, (size * size * 4) as usize);
@@ -157,6 +164,7 @@ struct AppState {
 
     visible: bool,
     preview_mode: bool,
+    active_session: u32,
     monitor_rect: RECT,
     dpi_scale: f32,
 
@@ -179,6 +187,7 @@ impl AppState {
     fn new(hwnd: HWND) -> Result<Self, String> {
         let config = load_config();
         set_trigger_hotkey(&config.trigger_hotkey);
+        set_slots_per_wheel(config.slots_per_wheel);
         let sound = SoundBank::new(config.sound_enabled, config.sound_volume);
         let renderer = WheelRenderer::new()?;
         let icon_cache = IconCache::new();
@@ -193,6 +202,7 @@ impl AppState {
             tray_icon,
             visible: false,
             preview_mode: false,
+            active_session: 0,
             monitor_rect: RECT {
                 left: 0,
                 top: 0,
@@ -227,18 +237,19 @@ impl AppState {
         -FRAC_PI_2 + (slot as f32) * (TAU / n)
     }
 
-    fn open_wheel(&mut self, shift: bool, preview: bool) {
+    fn open_wheel(&mut self, shift: bool, preview: bool, session_id: u32) {
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_IDLE_TRIM);
         }
         self.windows = enumerate_windows(self.hwnd);
         self.mode = WheelMode::Apps;
         self.preview_mode = preview;
+        self.active_session = session_id;
 
         // Preload icons for open windows & pinned apps
         self.preload_current_icons();
 
-        // Pick active monitor under cursor
+        // Pick active monitor under cursor AND read that monitor's true DPI directly
         unsafe {
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
@@ -250,6 +261,15 @@ impl AppState {
             };
             if GetMonitorInfoW(hmon, &mut mi).as_bool() {
                 self.monitor_rect = mi.rcMonitor;
+            }
+            let mut dpi_x = 96u32;
+            let mut dpi_y = 96u32;
+            if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
+                && dpi_x > 0
+            {
+                self.dpi_scale = dpi_x as f32 / 96.0;
+            } else {
+                self.dpi_scale = 1.0;
             }
         }
 
@@ -285,14 +305,11 @@ impl AppState {
             self.renderer
                 .capture_blurred_backdrop(self.monitor_rect, self.config.blur_radius);
         } else {
-            self.renderer.clear_backdrop();
+            self.renderer
+                .capture_blurred_backdrop(self.monitor_rect, 0.0);
         }
 
-        unsafe {
-            let dpi = GetDpiForWindow(self.hwnd);
-            self.dpi_scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
-            disable_dwm_transitions(self.hwnd);
-        }
+        disable_dwm_transitions(self.hwnd);
 
         // Present first GPU frame immediately (no VSync wait) before showing window
         self.needs_redraw = true;
@@ -340,7 +357,8 @@ impl AppState {
         self.needs_redraw = false;
         self.windows.clear();
         self.renderer.clear_backdrop();
-        set_wheel_active(false, false);
+        clear_wheel_if_session(self.active_session);
+        self.active_session = 0;
         unsafe {
             let _ = SetWindowPos(
                 self.hwnd,
@@ -412,6 +430,9 @@ impl AppState {
 
     fn select_slot_on_page(&mut self, slot: usize, commit_immediately: bool) {
         let per_page = self.config.slots_per_wheel.max(4);
+        if slot >= per_page {
+            return;
+        }
         let page = self.selected_global / per_page;
         let idx = page * per_page + slot;
         if idx < self.current_list_len() {
@@ -459,7 +480,7 @@ impl AppState {
                     self.config.pinned.remove(pos);
                     self.show_toast("Unpinned from wheel");
                 } else {
-                    if self.config.pinned.len() >= self.config.slots_per_wheel.max(4) {
+                    if self.config.pinned.len() >= MAX_PINNED_APPS {
                         self.show_toast("Pinned wheel is full");
                         return;
                     }
@@ -512,6 +533,22 @@ impl AppState {
         self.toast_time = Some(Instant::now());
     }
 
+    fn slot_at_vector(&self, dx: f32, dy: f32) -> usize {
+        let angle = dy.atan2(dx); // -PI..PI, 0 = right, -PI/2 = top
+        let num_slots = self.config.slots_per_wheel.max(4);
+        let slice = TAU / num_slots as f32;
+
+        // Shift so slot 0 is centered at -PI/2 (top)
+        let mut rel = angle + FRAC_PI_2 + slice * 0.5;
+        while rel < 0.0 {
+            rel += TAU;
+        }
+        while rel >= TAU {
+            rel -= TAU;
+        }
+        ((rel / slice).floor() as usize) % num_slots
+    }
+
     fn update_mouse_aim(&mut self) {
         if !self.config.mouse_aim || self.current_list_len() == 0 {
             return;
@@ -557,20 +594,8 @@ impl AppState {
             (move_dx, move_dy)
         };
 
-        let angle = aim_dy.atan2(aim_dx); // -PI..PI, 0 = right, -PI/2 = top
         let num_slots = self.config.slots_per_wheel.max(4);
-        let slice = TAU / num_slots as f32;
-
-        // Shift so slot 0 is centered at -PI/2 (top)
-        let mut rel = angle + FRAC_PI_2 + slice * 0.5;
-        while rel < 0.0 {
-            rel += TAU;
-        }
-        while rel >= TAU {
-            rel -= TAU;
-        }
-        let slot = ((rel / slice).floor() as usize) % num_slots;
-
+        let slot = self.slot_at_vector(aim_dx, aim_dy);
         let page = self.selected_global / num_slots;
         let candidate = page * num_slots + slot;
         if candidate < self.current_list_len() && candidate != self.selected_global {
@@ -597,7 +622,7 @@ impl AppState {
         let dist = (dx * dx + dy * dy).sqrt();
 
         // Check if clicking APPS / PINNED tab inside center hub
-        let tab_y = self.config.inner_radius * 0.54;
+        let tab_y = self.config.inner_radius * 0.52;
         if button == WM_LBUTTONDOWN && dist < self.config.inner_radius && (dy - tab_y).abs() < 18.0 {
             if dx < 0.0 {
                 self.switch_mode(WheelMode::Apps);
@@ -608,7 +633,7 @@ impl AppState {
             }
         }
 
-        // Clicking outside the wheel cancels in preview mode or commits
+        // Clicking outside the wheel cancels
         if dist > self.config.outer_radius + 24.0 {
             if button == WM_LBUTTONDOWN || button == WM_RBUTTONDOWN {
                 self.hide_wheel();
@@ -616,10 +641,16 @@ impl AppState {
             return;
         }
 
-        // Clicking a wedge
+        // Clicking inside a wedge: verify the clicked slot actually holds an item!
         if dist >= self.config.inner_radius * 0.5 {
-            self.mouse_aim_engaged = true;
-            self.update_mouse_aim();
+            let num_slots = self.config.slots_per_wheel.max(4);
+            let slot = self.slot_at_vector(dx, dy);
+            let page = self.selected_global / num_slots;
+            let idx = page * num_slots + slot;
+            if idx >= self.current_list_len() {
+                return;
+            }
+            self.selected_global = idx;
             match button {
                 WM_LBUTTONDOWN => self.commit(),
                 WM_RBUTTONDOWN => self.toggle_pin_selected(),
@@ -827,15 +858,19 @@ impl AppState {
     fn reload_config(&mut self) {
         self.config = load_config();
         set_trigger_hotkey(&self.config.trigger_hotkey);
+        set_slots_per_wheel(self.config.slots_per_wheel);
         self.sound
             .rebuild(self.config.sound_enabled, self.config.sound_volume);
-        if self.visible && (!self.config.blur_backdrop || self.config.blur_radius <= 0.5) {
-            self.renderer.clear_backdrop();
-        }
-        self.preload_current_icons();
         if self.visible {
+            let blur = if self.config.blur_backdrop {
+                self.config.blur_radius
+            } else {
+                0.0
+            };
+            self.renderer.reblur_cached_backdrop(blur);
             self.needs_redraw = true;
         }
+        self.preload_current_icons();
     }
 
     fn show_tray_menu(&mut self) {
@@ -876,8 +911,8 @@ impl AppState {
 
             match cmd.0 as usize {
                 MENU_SHOW_WHEEL => {
-                    set_wheel_active(true, false);
-                    self.open_wheel(false, true);
+                    let sid = start_manual_session();
+                    self.open_wheel(false, true, sid);
                 }
                 MENU_SETTINGS => {
                     settings_ui::open_settings_window(self.hwnd);
@@ -979,9 +1014,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     match msg {
         WM_RADIAL_TAB => {
             let shift = wparam.0 != 0;
+            let sid = lparam.0 as u32;
             with_state(|s| {
                 if !s.visible {
-                    s.open_wheel(shift, false);
+                    let cur = current_session_id();
+                    if sid == 0 || cur == 0 || sid == cur {
+                        s.open_wheel(shift, false, sid);
+                    }
                 } else {
                     s.cycle(shift);
                 }
@@ -989,16 +1028,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
         WM_RADIAL_COMMIT => {
+            let sid = lparam.0 as u32;
             with_state(|s| {
-                if s.visible {
+                if s.visible && (sid == 0 || s.active_session == 0 || sid == s.active_session) {
                     s.commit();
                 }
             });
             LRESULT(0)
         }
         WM_RADIAL_CANCEL => {
+            let sid = lparam.0 as u32;
             with_state(|s| {
-                if s.visible {
+                if s.visible && (sid == 0 || s.active_session == 0 || sid == s.active_session) {
                     s.hide_wheel();
                 }
             });
@@ -1048,9 +1089,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_RADIAL_OPEN_PREVIEW => {
             with_state(|s| {
-                set_wheel_active(true, false);
-                s.open_wheel(false, true);
+                let sid = start_manual_session();
+                s.open_wheel(false, true, sid);
             });
+            LRESULT(0)
+        }
+        WM_RADIAL_OPEN_SETTINGS => {
+            settings_ui::open_settings_window(hwnd);
             LRESULT(0)
         }
         WM_TIMER => {
@@ -1089,8 +1134,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     if s.visible {
                         s.hide_wheel();
                     } else {
-                        set_wheel_active(true, false);
-                        s.open_wheel(false, true);
+                        let sid = start_manual_session();
+                        s.open_wheel(false, true, sid);
                     }
                 });
             }
@@ -1107,7 +1152,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             PostQuitMessage(0);
             LRESULT(0)
         }
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        other => {
+            let tb_msg = WM_TASKBAR_CREATED.load(Ordering::Relaxed);
+            if tb_msg != 0 && other == tb_msg {
+                with_state(|s| add_tray_icon(hwnd, s.tray_icon));
+                return LRESULT(0);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
     }
 }
 
@@ -1155,14 +1207,16 @@ pub fn run_app(open_preview_on_start: bool, open_settings_on_start: bool) -> Res
             *cell.borrow_mut() = Some(state);
         });
 
+        let tb_msg = RegisterWindowMessageW(w!("TaskbarCreated"));
+        WM_TASKBAR_CREATED.store(tb_msg, Ordering::Relaxed);
         add_tray_icon(hwnd, tray_icon);
 
         let _hook = KeyboardHook::install(hwnd)?;
 
         if open_preview_on_start {
             with_state(|s| {
-                set_wheel_active(true, false);
-                s.open_wheel(false, true);
+                let sid = start_manual_session();
+                s.open_wheel(false, true, sid);
             });
         }
         if open_settings_on_start {

@@ -1,8 +1,15 @@
 use crate::config::PinnedApp;
+use crate::icons::get_custom_window_hicon;
+use std::collections::HashMap;
+use std::ffi::c_void;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM, TRUE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Storage::FileSystem::{
+    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+};
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
@@ -142,6 +149,99 @@ fn resolve_real_pid(hwnd: HWND, class_name: &str) -> u32 {
     }
 }
 
+fn pe_file_description(exe_path: &str) -> Option<String> {
+    if exe_path.is_empty() {
+        return None;
+    }
+    static DESC_CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+    let cache = DESC_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = exe_path.to_ascii_lowercase();
+    if let Ok(guard) = cache.lock() {
+        if let Some(found) = guard.get(&key) {
+            return found.clone();
+        }
+    }
+
+    let desc = query_pe_file_description(exe_path);
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 128 {
+            guard.clear();
+        }
+        guard.insert(key, desc.clone());
+    }
+    desc
+}
+
+fn query_pe_file_description(exe_path: &str) -> Option<String> {
+    unsafe {
+        let wide_path = to_wide(exe_path);
+        let size = GetFileVersionInfoSizeW(PCWSTR(wide_path.as_ptr()), None);
+        if size == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; size as usize];
+        if GetFileVersionInfoW(
+            PCWSTR(wide_path.as_ptr()),
+            0,
+            size,
+            buf.as_mut_ptr() as *mut c_void,
+        )
+        .is_err()
+        {
+            return None;
+        }
+
+        // Try translation table first, then fallback to English US Unicode (040904b0)
+        let mut sub_blocks = vec!["\\StringFileInfo\\040904b0\\FileDescription".to_string()];
+        let mut trans_ptr: *mut c_void = std::ptr::null_mut();
+        let mut trans_len = 0u32;
+        let trans_q = to_wide("\\VarFileInfo\\Translation");
+        if VerQueryValueW(
+            buf.as_ptr() as *const c_void,
+            PCWSTR(trans_q.as_ptr()),
+            &mut trans_ptr,
+            &mut trans_len,
+        )
+        .as_bool()
+            && !trans_ptr.is_null()
+            && trans_len >= 4
+        {
+            let lang_cp = std::slice::from_raw_parts(trans_ptr as *const u16, 2);
+            sub_blocks.insert(
+                0,
+                format!(
+                    "\\StringFileInfo\\{:04x}{:04x}\\FileDescription",
+                    lang_cp[0], lang_cp[1]
+                ),
+            );
+        }
+
+        for sub in sub_blocks {
+            let sub_w = to_wide(&sub);
+            let mut val_ptr: *mut c_void = std::ptr::null_mut();
+            let mut val_len = 0u32;
+            if VerQueryValueW(
+                buf.as_ptr() as *const c_void,
+                PCWSTR(sub_w.as_ptr()),
+                &mut val_ptr,
+                &mut val_len,
+            )
+            .as_bool()
+                && !val_ptr.is_null()
+                && val_len > 1
+            {
+                let slice = std::slice::from_raw_parts(val_ptr as *const u16, val_len as usize);
+                let trimmed: Vec<u16> = slice.iter().take_while(|&&c| c != 0).copied().collect();
+                let s = String::from_utf16_lossy(&trimmed).trim().to_string();
+                if !s.is_empty() && !s.eq_ignore_ascii_case("Application Frame Host") {
+                    return Some(s);
+                }
+            }
+        }
+        None
+    }
+}
+
 fn friendly_app_name(exe_path: &str, aumid: Option<&str>, title: &str) -> String {
     let stem = Path::new(exe_path)
         .file_stem()
@@ -203,6 +303,12 @@ fn friendly_app_name(exe_path: &str, aumid: Option<&str>, title: &str) -> String
 
     if let Some(name) = mapped {
         return name.to_string();
+    }
+
+    if lower != "applicationframehost" {
+        if let Some(desc) = pe_file_description(exe_path) {
+            return desc;
+        }
     }
 
     if !stem.is_empty() && lower != "applicationframehost" {
@@ -325,10 +431,12 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
     }
 
     let app_name = friendly_app_name(&exe_path, aumid.as_deref(), &title);
+    let custom_hicon = get_custom_window_hicon(hwnd).map(|h| h.0 as usize);
     let icon_key = if let Some(ref id) = aumid {
         format!("aumid:{}", id)
+    } else if let Some(h) = custom_hicon {
+        format!("hicon:{}:{:x}", exe_path.to_ascii_lowercase(), h)
     } else if !exe_path.is_empty() {
-        // Include hwnd for apps that might have distinct icons, or key by exe_path + class
         format!("exe:{}", exe_path.to_ascii_lowercase())
     } else {
         format!("hwnd:{}", hwnd.0 as isize)

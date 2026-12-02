@@ -1,8 +1,18 @@
+#ifdef HAVE_VER_H
+#include "ver.h"
+#else
+#define VER_MAJOR 0
+#define VER_MINOR 1
+#define VER_PATCH 0
+#define VER_STR "0.1.0"
+#define VER_STR_4 "0.1.0.0"
+#endif
+
 1 ICON "../../assets/RadialAltTab.ico"
 
 1 VERSIONINFO
-FILEVERSION 0,1,0,0
-PRODUCTVERSION 0,1,0,0
+FILEVERSION VER_MAJOR,VER_MINOR,VER_PATCH,0
+PRODUCTVERSION VER_MAJOR,VER_MINOR,VER_PATCH,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -15,11 +25,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "dei1b"
             VALUE "FileDescription", "Radial Alt-Tab Setup"
-            VALUE "FileVersion", "0.1.0.0"
+            VALUE "FileVersion", VER_STR_4
             VALUE "InternalName", "RadialAltTab-Setup"
             VALUE "OriginalFilename", "RadialAltTab-Setup.exe"
             VALUE "ProductName", "Radial Alt-Tab Installer"
-            VALUE "ProductVersion", "0.1.0"
+            VALUE "ProductVersion", VER_STR
         END
     END
     BLOCK "VarFileInfo"

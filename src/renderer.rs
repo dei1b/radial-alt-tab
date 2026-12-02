@@ -12,12 +12,13 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
-    ID2D1PathGeometry, ID2D1RenderTarget, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE,
-    D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-    D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES, D2D1_BITMAP_PROPERTIES1,
-    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_ROUNDED_RECT, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+    ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush, D2D1_ARC_SEGMENT,
+    D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES,
+    D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_ELLIPSE,
+    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2,
+    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+    D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
 };
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1,
@@ -85,6 +86,51 @@ pub struct RenderState<'a> {
     pub selected_is_pinned: bool,
 }
 
+struct BrushCache {
+    white: ID2D1SolidColorBrush,
+    muted: ID2D1SolidColorBrush,
+    empty: ID2D1SolidColorBrush,
+    badge_bg: ID2D1SolidColorBrush,
+    div: ID2D1SolidColorBrush,
+    rim: ID2D1SolidColorBrush,
+    side: ID2D1SolidColorBrush,
+    outer_dark: ID2D1SolidColorBrush,
+    outer_rim: ID2D1SolidColorBrush,
+    hub_bg: ID2D1SolidColorBrush,
+    hub_rim: ID2D1SolidColorBrush,
+    toast: ID2D1SolidColorBrush,
+    keycap_bg: ID2D1SolidColorBrush,
+    keycap_border: ID2D1SolidColorBrush,
+    accent: ID2D1SolidColorBrush,
+    hint: ID2D1SolidColorBrush,
+}
+
+impl BrushCache {
+    fn new(rt: &ID2D1RenderTarget) -> Option<Self> {
+        unsafe {
+            let z = color(0.0, 0.0, 0.0, 0.0);
+            Some(Self {
+                white: rt.CreateSolidColorBrush(&z, None).ok()?,
+                muted: rt.CreateSolidColorBrush(&z, None).ok()?,
+                empty: rt.CreateSolidColorBrush(&z, None).ok()?,
+                badge_bg: rt.CreateSolidColorBrush(&z, None).ok()?,
+                div: rt.CreateSolidColorBrush(&z, None).ok()?,
+                rim: rt.CreateSolidColorBrush(&z, None).ok()?,
+                side: rt.CreateSolidColorBrush(&z, None).ok()?,
+                outer_dark: rt.CreateSolidColorBrush(&z, None).ok()?,
+                outer_rim: rt.CreateSolidColorBrush(&z, None).ok()?,
+                hub_bg: rt.CreateSolidColorBrush(&z, None).ok()?,
+                hub_rim: rt.CreateSolidColorBrush(&z, None).ok()?,
+                toast: rt.CreateSolidColorBrush(&z, None).ok()?,
+                keycap_bg: rt.CreateSolidColorBrush(&z, None).ok()?,
+                keycap_border: rt.CreateSolidColorBrush(&z, None).ok()?,
+                accent: rt.CreateSolidColorBrush(&z, None).ok()?,
+                hint: rt.CreateSolidColorBrush(&z, None).ok()?,
+            })
+        }
+    }
+}
+
 pub struct WheelRenderer {
     d2d_factory: ID2D1Factory1,
     #[allow(dead_code)]
@@ -109,8 +155,10 @@ pub struct WheelRenderer {
     surface_h: u32,
     bound_hwnd: HWND,
 
+    raw_backdrop: Option<(u32, u32, Vec<u8>)>,
     backdrop_bitmap: Option<ID2D1Bitmap>,
     bitmap_cache: HashMap<String, ID2D1Bitmap>,
+    brushes: Option<BrushCache>,
 
     fmt_app_name: IDWriteTextFormat,
     fmt_subtitle: IDWriteTextFormat,
@@ -216,8 +264,10 @@ impl WheelRenderer {
                 surface_w: 0,
                 surface_h: 0,
                 bound_hwnd: HWND::default(),
+                raw_backdrop: None,
                 backdrop_bitmap: None,
                 bitmap_cache: HashMap::new(),
+                brushes: None,
                 fmt_app_name,
                 fmt_subtitle,
                 fmt_slot_num_bold,
@@ -299,6 +349,7 @@ impl WheelRenderer {
             self.d2d_context = Some(d2d_context);
             self.dcomp_device = Some(dcomp_device);
             self.bitmap_cache.clear();
+            self.brushes = None;
             Ok(())
         }
     }
@@ -415,7 +466,9 @@ impl WheelRenderer {
         self.dxgi_factory = None;
         self.dxgi_device = None;
         self.d3d_device = None;
+        self.raw_backdrop = None;
         self.bitmap_cache.clear();
+        self.brushes = None;
     }
 
     /// Releases heavy full-screen swapchain backbuffers & backdrop texture while hidden in tray,
@@ -435,24 +488,70 @@ impl WheelRenderer {
         self.target_bitmap = None;
         self.swap_chain = None;
         self.backdrop_bitmap = None;
+        self.raw_backdrop = None;
         self.surface_w = 0;
         self.surface_h = 0;
     }
 
     pub fn clear_backdrop(&mut self) {
         self.backdrop_bitmap = None;
+        self.raw_backdrop = None;
+    }
+
+    /// Re-runs the 2-pass blur on the cached 1/4-resolution desktop capture when blur_radius changes live.
+    pub fn reblur_cached_backdrop(&mut self, blur_radius: f32) {
+        self.backdrop_bitmap = None;
+        if blur_radius <= 0.5 {
+            return;
+        }
+        let Some((dw_u, dh_u, ref raw)) = self.raw_backdrop else {
+            return;
+        };
+        let Some(ref ctx) = self.d2d_context else {
+            return;
+        };
+        let dw = dw_u as usize;
+        let dh = dh_u as usize;
+        let mut down = raw.clone();
+        let r = ((blur_radius / 3.2).round() as usize).clamp(1, 16);
+        let mut tmp = vec![0u8; down.len()];
+        for _ in 0..2 {
+            box_blur_h(&down, &mut tmp, dw, dh, r);
+            box_blur_v(&tmp, &mut down, dw, dh, r);
+        }
+        unsafe {
+            let props = D2D1_BITMAP_PROPERTIES {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+            };
+            if let Ok(rt) = ctx.cast::<ID2D1RenderTarget>() {
+                if let Ok(bmp) = rt.CreateBitmap(
+                    D2D_SIZE_U {
+                        width: dw_u,
+                        height: dh_u,
+                    },
+                    Some(down.as_ptr() as *const _),
+                    dw_u * 4,
+                    &props,
+                ) {
+                    self.backdrop_bitmap = Some(bmp);
+                }
+            }
+        }
     }
 
     /// Captures the monitor desktop right before showing the overlay and applies a fast,
     /// subtle separable Gaussian-like blur on a 1/4-resolution buffer (~3ms total).
     pub fn capture_blurred_backdrop(&mut self, mon_rect: RECT, blur_radius: f32) {
         self.backdrop_bitmap = None;
-        if blur_radius <= 0.5 {
+        self.raw_backdrop = None;
+        if self.d2d_context.is_none() {
             return;
         }
-        let Some(ref ctx) = self.d2d_context else {
-            return;
-        };
 
         let w = (mon_rect.right - mon_rect.left).max(1) as usize;
         let h = (mon_rect.bottom - mon_rect.top).max(1) as usize;
@@ -537,34 +636,8 @@ impl WheelRenderer {
                 return;
             }
 
-            let r = ((blur_radius / 3.2).round() as usize).clamp(1, 16);
-            let mut tmp = vec![0u8; down.len()];
-            for _ in 0..2 {
-                box_blur_h(&down, &mut tmp, dw, dh, r);
-                box_blur_v(&tmp, &mut down, dw, dh, r);
-            }
-
-            let props = D2D1_BITMAP_PROPERTIES {
-                pixelFormat: D2D1_PIXEL_FORMAT {
-                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                },
-                dpiX: 96.0,
-                dpiY: 96.0,
-            };
-            if let Ok(rt) = ctx.cast::<ID2D1RenderTarget>() {
-                if let Ok(bmp) = rt.CreateBitmap(
-                    D2D_SIZE_U {
-                        width: dw as u32,
-                        height: dh as u32,
-                    },
-                    Some(down.as_ptr() as *const _),
-                    (dw * 4) as u32,
-                    &props,
-                ) {
-                    self.backdrop_bitmap = Some(bmp);
-                }
-            }
+            self.raw_backdrop = Some((dw as u32, dh as u32, down));
+            self.reblur_cached_backdrop(blur_radius);
         }
     }
 
@@ -705,13 +778,55 @@ impl WheelRenderer {
         let Some(ref sc) = self.swap_chain else {
             return false;
         };
+        if self.brushes.is_none() {
+            self.brushes = BrushCache::new(&rt);
+        }
+        let Some(ref brushes) = self.brushes else {
+            return false;
+        };
 
         unsafe {
-            rt.BeginDraw();
-            rt.SetTransform(&Matrix3x2::identity());
-
             let alpha_open = ease_out_quart(state.open_progress);
             let scale_open = 0.90 + 0.10 * alpha_open;
+
+            let ar = state.config.accent_color[0] as f32 / 255.0;
+            let ag = state.config.accent_color[1] as f32 / 255.0;
+            let ab = state.config.accent_color[2] as f32 / 255.0;
+
+            brushes.div.SetColor(&color(1.0, 1.0, 1.0, 0.085 * alpha_open));
+            brushes.rim.SetColor(&color(
+                (ar * 1.35).min(1.0),
+                (ag * 1.32).min(1.0),
+                (ab * 1.25).min(1.0),
+                0.95 * alpha_open,
+            ));
+            brushes.side.SetColor(&color(
+                (ar * 1.25).min(1.0),
+                (ag * 1.25).min(1.0),
+                (ab * 1.20).min(1.0),
+                0.32 * alpha_open,
+            ));
+            brushes.outer_dark.SetColor(&color(0.0, 0.0, 0.0, 0.80 * alpha_open));
+            brushes.outer_rim.SetColor(&color(1.0, 1.0, 1.0, 0.12 * alpha_open));
+            brushes.hub_bg.SetColor(&color(0.045, 0.050, 0.064, 0.94 * alpha_open));
+            brushes.hub_rim.SetColor(&color(1.0, 1.0, 1.0, 0.12 * alpha_open));
+            brushes.white.SetColor(&color(1.0, 1.0, 1.0, 0.96 * alpha_open));
+            brushes.muted.SetColor(&color(0.72, 0.76, 0.83, 0.65 * alpha_open));
+            brushes.empty.SetColor(&color(1.0, 1.0, 1.0, 0.22 * alpha_open));
+            brushes.badge_bg.SetColor(&color(0.14, 0.17, 0.22, 0.85 * alpha_open));
+            brushes.toast.SetColor(&color(
+                ar * 1.2,
+                ag * 1.2,
+                ab * 1.15,
+                state.toast_alpha * alpha_open,
+            ));
+            brushes.keycap_bg.SetColor(&color(1.0, 1.0, 1.0, 0.08 * alpha_open));
+            brushes.keycap_border.SetColor(&color(1.0, 1.0, 1.0, 0.22 * alpha_open));
+            brushes.accent.SetColor(&color(ar, ag, ab, 0.95 * alpha_open));
+            brushes.hint.SetColor(&color(1.0, 1.0, 1.0, 0.42 * alpha_open));
+
+            rt.BeginDraw();
+            rt.SetTransform(&Matrix3x2::identity());
 
             rt.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
 
@@ -782,10 +897,6 @@ impl WheelRenderer {
             let r_inner = state.config.inner_radius;
             let num_slots = state.config.slots_per_wheel.max(4);
             let slice_angle = TAU / num_slots as f32;
-
-            let ar = state.config.accent_color[0] as f32 / 255.0;
-            let ag = state.config.accent_color[1] as f32 / 255.0;
-            let ab = state.config.accent_color[2] as f32 / 255.0;
 
             // 2. Soft drop shadow behind wheel
             let shadow_stops = [
@@ -859,13 +970,11 @@ impl WheelRenderer {
             }
 
             // 4. Radial slice dividers
-            if let Ok(div_brush) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.085 * alpha_open), None) {
-                for i in 0..num_slots {
-                    let boundary = -FRAC_PI_2 + (i as f32 - 0.5) * slice_angle;
-                    let p0 = pt(cx + r_inner * boundary.cos(), cy + r_inner * boundary.sin());
-                    let p1 = pt(cx + r_outer * boundary.cos(), cy + r_outer * boundary.sin());
-                    rt.DrawLine(p0, p1, &div_brush, 1.0, None);
-                }
+            for i in 0..num_slots {
+                let boundary = -FRAC_PI_2 + (i as f32 - 0.5) * slice_angle;
+                let p0 = pt(cx + r_inner * boundary.cos(), cy + r_inner * boundary.sin());
+                let p1 = pt(cx + r_outer * boundary.cos(), cy + r_outer * boundary.sin());
+                rt.DrawLine(p0, p1, &brushes.div, 1.0, None);
             }
 
             // 5. Highlighted active wedge (smoothly animated around the ring at 144Hz!)
@@ -917,74 +1026,48 @@ impl WheelRenderer {
                     if let Some(arc_geom) =
                         self.create_arc_geometry(cx, cy, r_outer - 1.0, start_a, end_a)
                     {
-                        if let Ok(rim_brush) = rt.CreateSolidColorBrush(
-                            &color(
-                                (ar * 1.35).min(1.0),
-                                (ag * 1.32).min(1.0),
-                                (ab * 1.25).min(1.0),
-                                0.95 * alpha_open,
-                            ),
-                            None,
-                        ) {
-                            rt.DrawGeometry(&arc_geom, &rim_brush, 2.2, None);
-                        }
+                        rt.DrawGeometry(&arc_geom, &brushes.rim, 2.2, None);
                     }
 
-                    if let Ok(side_brush) = rt.CreateSolidColorBrush(
-                        &color(
-                            (ar * 1.25).min(1.0),
-                            (ag * 1.25).min(1.0),
-                            (ab * 1.20).min(1.0),
-                            0.32 * alpha_open,
-                        ),
-                        None,
-                    ) {
-                        for angle in [start_a, end_a] {
-                            let p0 = pt(cx + r_inner * angle.cos(), cy + r_inner * angle.sin());
-                            let p1 = pt(cx + r_outer * angle.cos(), cy + r_outer * angle.sin());
-                            rt.DrawLine(p0, p1, &side_brush, 1.1, None);
-                        }
+                    for angle in [start_a, end_a] {
+                        let p0 = pt(cx + r_inner * angle.cos(), cy + r_inner * angle.sin());
+                        let p1 = pt(cx + r_outer * angle.cos(), cy + r_outer * angle.sin());
+                        rt.DrawLine(p0, p1, &brushes.side, 1.1, None);
                     }
                 }
             }
 
             // 6. Outer wheel subtle glass border
-            if let Ok(outer_dark) = rt.CreateSolidColorBrush(&color(0.0, 0.0, 0.0, 0.80 * alpha_open), None) {
-                rt.DrawEllipse(
-                    &D2D1_ELLIPSE {
-                        point: pt(cx, cy),
-                        radiusX: r_outer + 1.0,
-                        radiusY: r_outer + 1.0,
-                    },
-                    &outer_dark,
-                    2.0,
-                    None,
-                );
-            }
-            if let Ok(outer_rim) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.12 * alpha_open), None) {
-                rt.DrawEllipse(
-                    &D2D1_ELLIPSE {
-                        point: pt(cx, cy),
-                        radiusX: r_outer,
-                        radiusY: r_outer,
-                    },
-                    &outer_rim,
-                    1.0,
-                    None,
-                );
-            }
+            rt.DrawEllipse(
+                &D2D1_ELLIPSE {
+                    point: pt(cx, cy),
+                    radiusX: r_outer + 1.0,
+                    radiusY: r_outer + 1.0,
+                },
+                &brushes.outer_dark,
+                2.0,
+                None,
+            );
+            rt.DrawEllipse(
+                &D2D1_ELLIPSE {
+                    point: pt(cx, cy),
+                    radiusX: r_outer,
+                    radiusY: r_outer,
+                },
+                &brushes.outer_rim,
+                1.0,
+                None,
+            );
 
             // 7. Center hub circle + directional glow from active wedge
-            if let Ok(hub_bg) = rt.CreateSolidColorBrush(&color(0.045, 0.050, 0.064, 0.94 * alpha_open), None) {
-                rt.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: pt(cx, cy),
-                        radiusX: r_inner,
-                        radiusY: r_inner,
-                    },
-                    &hub_bg,
-                );
-            }
+            rt.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: pt(cx, cy),
+                    radiusX: r_inner,
+                    radiusY: r_inner,
+                },
+                &brushes.hub_bg,
+            );
 
             if state.has_selection {
                 let glow_cx = cx + (r_inner * 0.82) * state.display_angle.cos();
@@ -1029,25 +1112,18 @@ impl WheelRenderer {
                 }
             }
 
-            if let Ok(hub_rim) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.12 * alpha_open), None) {
-                rt.DrawEllipse(
-                    &D2D1_ELLIPSE {
-                        point: pt(cx, cy),
-                        radiusX: r_inner,
-                        radiusY: r_inner,
-                    },
-                    &hub_rim,
-                    1.1,
-                    None,
-                );
-            }
+            rt.DrawEllipse(
+                &D2D1_ELLIPSE {
+                    point: pt(cx, cy),
+                    radiusX: r_inner,
+                    radiusY: r_inner,
+                },
+                &brushes.hub_rim,
+                1.1,
+                None,
+            );
 
             // 8. Icons & slot numbers around the ring
-            let white_brush = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.96 * alpha_open), None).ok();
-            let muted_brush = rt.CreateSolidColorBrush(&color(0.72, 0.76, 0.83, 0.65 * alpha_open), None).ok();
-            let empty_brush = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.22 * alpha_open), None).ok();
-            let badge_bg_brush = rt.CreateSolidColorBrush(&color(0.14, 0.17, 0.22, 0.85 * alpha_open), None).ok();
-
             let r_icon = (r_inner + r_outer) * 0.5 - 2.0;
 
             for i in 0..num_slots {
@@ -1119,14 +1195,14 @@ impl WheelRenderer {
                             D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                             None,
                         );
-                    } else if let (Some(ref bg), Some(ref wb)) = (&badge_bg_brush, &white_brush) {
+                    } else {
                         rt.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
                                 rect: rect(ix - half, icon_y - half, ix + half, icon_y + half),
                                 radiusX: 10.0,
                                 radiusY: 10.0,
                             },
-                            bg,
+                            &brushes.badge_bg,
                         );
                         let initial: String = item.app_name.chars().take(2).collect();
                         let w_txt = to_wide(&initial);
@@ -1134,40 +1210,38 @@ impl WheelRenderer {
                             &w_txt,
                             &self.fmt_app_name,
                             &rect(ix - half, icon_y - half, ix + half, icon_y + half),
-                            wb,
+                            &brushes.white,
                             Default::default(),
                             Default::default(),
                         );
                     }
 
                     let label_y = icon_y + 22.0 + 13.0;
-                    if let (Some(ref wb), Some(ref mb)) = (&white_brush, &muted_brush) {
-                        let num_str = to_wide(&format!("{}", item.global_index));
-                        let tot_str = to_wide(&format!("/{}", state.total_items));
-                        rt.DrawText(
-                            &num_str,
-                            &self.fmt_slot_num_bold,
-                            &rect(ix - 30.0, label_y - 9.0, ix - 1.0, label_y + 9.0),
-                            wb,
-                            Default::default(),
-                            Default::default(),
-                        );
-                        rt.DrawText(
-                            &tot_str,
-                            &self.fmt_slot_num_muted,
-                            &rect(ix, label_y - 9.0, ix + 30.0, label_y + 9.0),
-                            if is_sel { wb } else { mb },
-                            Default::default(),
-                            Default::default(),
-                        );
-                    }
-                } else if let Some(ref eb) = empty_brush {
+                    let num_str = to_wide(&format!("{}", item.global_index));
+                    let tot_str = to_wide(&format!("/{}", state.total_items));
+                    rt.DrawText(
+                        &num_str,
+                        &self.fmt_slot_num_bold,
+                        &rect(ix - 30.0, label_y - 9.0, ix - 1.0, label_y + 9.0),
+                        &brushes.white,
+                        Default::default(),
+                        Default::default(),
+                    );
+                    rt.DrawText(
+                        &tot_str,
+                        &self.fmt_slot_num_muted,
+                        &rect(ix, label_y - 9.0, ix + 30.0, label_y + 9.0),
+                        if is_sel { &brushes.white } else { &brushes.muted },
+                        Default::default(),
+                        Default::default(),
+                    );
+                } else {
                     let slot_txt = to_wide(&format!("{}", i + 1));
                     rt.DrawText(
                         &slot_txt,
                         &self.fmt_empty_slot,
                         &rect(ix - 20.0, iy - 12.0, ix + 20.0, iy + 12.0),
-                        eb,
+                        &brushes.empty,
                         Default::default(),
                         Default::default(),
                     );
@@ -1182,35 +1256,31 @@ impl WheelRenderer {
 
             let hub_text_w = r_inner * 1.62;
             if let Some(item) = selected_item {
-                if let Some(ref wb) = white_brush {
-                    let app_w = to_wide(&item.app_name);
-                    rt.DrawText(
-                        &app_w,
-                        &self.fmt_app_name,
-                        &rect(cx - hub_text_w * 0.5, cy - 42.0, cx + hub_text_w * 0.5, cy - 8.0),
-                        wb,
-                        Default::default(),
-                        Default::default(),
-                    );
-                }
-                if let Some(ref mb) = muted_brush {
-                    let sub_text = if state.mode == WheelMode::Pinned && !item.is_running {
-                        "Click or release Alt to launch".to_string()
-                    } else if state.selected_is_pinned && state.mode == WheelMode::Apps {
-                        format!("★ {}", item.title)
-                    } else {
-                        item.title.clone()
-                    };
-                    let sub_w = to_wide(&sub_text);
-                    rt.DrawText(
-                        &sub_w,
-                        &self.fmt_subtitle,
-                        &rect(cx - hub_text_w * 0.5, cy - 4.0, cx + hub_text_w * 0.5, cy + 22.0),
-                        mb,
-                        Default::default(),
-                        Default::default(),
-                    );
-                }
+                let app_w = to_wide(&item.app_name);
+                rt.DrawText(
+                    &app_w,
+                    &self.fmt_app_name,
+                    &rect(cx - hub_text_w * 0.5, cy - 42.0, cx + hub_text_w * 0.5, cy - 8.0),
+                    &brushes.white,
+                    Default::default(),
+                    Default::default(),
+                );
+                let sub_text = if state.mode == WheelMode::Pinned && !item.is_running {
+                    "Click or release Alt to launch".to_string()
+                } else if state.selected_is_pinned && state.mode == WheelMode::Apps {
+                    format!("★ {}", item.title)
+                } else {
+                    item.title.clone()
+                };
+                let sub_w = to_wide(&sub_text);
+                rt.DrawText(
+                    &sub_w,
+                    &self.fmt_subtitle,
+                    &rect(cx - hub_text_w * 0.5, cy - 4.0, cx + hub_text_w * 0.5, cy + 22.0),
+                    &brushes.muted,
+                    Default::default(),
+                    Default::default(),
+                );
             } else {
                 let empty_title = match state.mode {
                     WheelMode::Apps => "No Open Windows",
@@ -1220,68 +1290,55 @@ impl WheelRenderer {
                     WheelMode::Apps => "Press Esc to close",
                     WheelMode::Pinned => "Press P on an app in APPS tab to pin",
                 };
-                if let Some(ref wb) = white_brush {
-                    let t = to_wide(empty_title);
-                    rt.DrawText(
-                        &t,
-                        &self.fmt_app_name,
-                        &rect(cx - hub_text_w * 0.5, cy - 38.0, cx + hub_text_w * 0.5, cy - 8.0),
-                        wb,
-                        Default::default(),
-                        Default::default(),
-                    );
-                }
-                if let Some(ref mb) = muted_brush {
-                    let s = to_wide(empty_sub);
-                    rt.DrawText(
-                        &s,
-                        &self.fmt_subtitle,
-                        &rect(cx - hub_text_w * 0.5, cy - 2.0, cx + hub_text_w * 0.5, cy + 24.0),
-                        mb,
-                        Default::default(),
-                        Default::default(),
-                    );
-                }
+                let t = to_wide(empty_title);
+                rt.DrawText(
+                    &t,
+                    &self.fmt_app_name,
+                    &rect(cx - hub_text_w * 0.5, cy - 38.0, cx + hub_text_w * 0.5, cy - 8.0),
+                    &brushes.white,
+                    Default::default(),
+                    Default::default(),
+                );
+                let s = to_wide(empty_sub);
+                rt.DrawText(
+                    &s,
+                    &self.fmt_subtitle,
+                    &rect(cx - hub_text_w * 0.5, cy - 2.0, cx + hub_text_w * 0.5, cy + 24.0),
+                    &brushes.muted,
+                    Default::default(),
+                    Default::default(),
+                );
             }
 
             if state.total_pages > 1 {
-                if let Some(ref mb) = muted_brush {
-                    let pg = to_wide(&format!("PAGE {}/{}", state.current_page + 1, state.total_pages));
-                    rt.DrawText(
-                        &pg,
-                        &self.fmt_keycap,
-                        &rect(cx - 50.0, cy - 68.0, cx + 50.0, cy - 50.0),
-                        mb,
-                        Default::default(),
-                        Default::default(),
-                    );
-                }
+                let pg = to_wide(&format!("PAGE {}/{}", state.current_page + 1, state.total_pages));
+                rt.DrawText(
+                    &pg,
+                    &self.fmt_keycap,
+                    &rect(cx - 50.0, cy - 68.0, cx + 50.0, cy - 50.0),
+                    &brushes.muted,
+                    Default::default(),
+                    Default::default(),
+                );
             }
 
             if let Some(toast) = state.toast_text {
                 if state.toast_alpha > 0.01 {
-                    if let Ok(tb) = rt.CreateSolidColorBrush(
-                        &color(ar * 1.2, ag * 1.2, ab * 1.15, state.toast_alpha * alpha_open),
-                        None,
-                    ) {
-                        let tw = to_wide(toast);
-                        rt.DrawText(
-                            &tw,
-                            &self.fmt_tab,
-                            &rect(cx - 80.0, cy + 28.0, cx + 80.0, cy + 48.0),
-                            &tb,
-                            Default::default(),
-                            Default::default(),
-                        );
-                    }
+                    let tw = to_wide(toast);
+                    rt.DrawText(
+                        &tw,
+                        &self.fmt_tab,
+                        &rect(cx - 80.0, cy + 28.0, cx + 80.0, cy + 48.0),
+                        &brushes.toast,
+                        Default::default(),
+                        Default::default(),
+                    );
                 }
             }
 
-            // [Q] APPS | PINNED [E]
-            let tab_y = cy + r_inner * 0.54;
-            let keycap_bg = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.08 * alpha_open), None).ok();
-            let keycap_border = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.22 * alpha_open), None).ok();
-            let accent_brush = rt.CreateSolidColorBrush(&color(ar, ag, ab, 0.95 * alpha_open), None).ok();
+            // [Q] APPS | PINNED [E] (scaled cleanly if r_inner < 136)
+            let hub_scale = (r_inner / 136.0).min(1.0);
+            let tab_y = cy + r_inner * 0.52;
 
             let draw_keycap = |x: f32, label: &str| {
                 let r = D2D1_ROUNDED_RECT {
@@ -1289,73 +1346,73 @@ impl WheelRenderer {
                     radiusX: 3.5,
                     radiusY: 3.5,
                 };
-                if let Some(ref bg) = keycap_bg {
-                    rt.FillRoundedRectangle(&r, bg);
-                }
-                if let Some(ref bd) = keycap_border {
-                    rt.DrawRoundedRectangle(&r, bd, 0.9, None);
-                }
-                if let Some(ref mb) = muted_brush {
-                    let lw = to_wide(label);
-                    rt.DrawText(&lw, &self.fmt_keycap, &r.rect, mb, Default::default(), Default::default());
-                }
+                rt.FillRoundedRectangle(&r, &brushes.keycap_bg);
+                rt.DrawRoundedRectangle(&r, &brushes.keycap_border, 0.9, None);
+                let lw = to_wide(label);
+                rt.DrawText(&lw, &self.fmt_keycap, &r.rect, &brushes.muted, Default::default(), Default::default());
             };
 
-            draw_keycap(cx - 64.0, "Q");
-            draw_keycap(cx + 64.0, "E");
+            draw_keycap(cx - 62.0 * hub_scale, "Q");
+            draw_keycap(cx + 62.0 * hub_scale, "E");
 
-            if let (Some(ref wb), Some(ref mb)) = (&white_brush, &muted_brush) {
-                let apps_rect = rect(cx - 50.0, tab_y - 10.0, cx - 6.0, tab_y + 10.0);
-                let pin_rect = rect(cx + 2.0, tab_y - 10.0, cx + 52.0, tab_y + 10.0);
+            let apps_rect = rect(cx - 48.0 * hub_scale, tab_y - 10.0, cx - 5.0 * hub_scale, tab_y + 10.0);
+            let pin_rect = rect(cx + 2.0 * hub_scale, tab_y - 10.0, cx + 50.0 * hub_scale, tab_y + 10.0);
 
-                let apps_w = to_wide("APPS");
-                let pin_w = to_wide("PINNED");
-                rt.DrawText(
-                    &apps_w,
-                    &self.fmt_tab,
-                    &apps_rect,
-                    if state.mode == WheelMode::Apps { wb } else { mb },
-                    Default::default(),
-                    Default::default(),
-                );
-                rt.DrawText(
-                    &pin_w,
-                    &self.fmt_tab,
-                    &pin_rect,
-                    if state.mode == WheelMode::Pinned { wb } else { mb },
-                    Default::default(),
-                    Default::default(),
-                );
+            let apps_w = to_wide("APPS");
+            let pin_w = to_wide("PINNED");
+            rt.DrawText(
+                &apps_w,
+                &self.fmt_tab,
+                &apps_rect,
+                if state.mode == WheelMode::Apps { &brushes.white } else { &brushes.muted },
+                Default::default(),
+                Default::default(),
+            );
+            rt.DrawText(
+                &pin_w,
+                &self.fmt_tab,
+                &pin_rect,
+                if state.mode == WheelMode::Pinned { &brushes.white } else { &brushes.muted },
+                Default::default(),
+                Default::default(),
+            );
 
-                if let Some(ref bd) = keycap_border {
-                    rt.DrawLine(pt(cx - 2.0, tab_y - 5.0), pt(cx - 2.0, tab_y + 5.0), bd, 1.0, None);
+            rt.DrawLine(pt(cx - 2.0, tab_y - 5.0), pt(cx - 2.0, tab_y + 5.0), &brushes.keycap_border, 1.0, None);
+
+            let (ux0, ux1) = match state.mode {
+                WheelMode::Apps => (cx - 41.0 * hub_scale, cx - 12.0 * hub_scale),
+                WheelMode::Pinned => (cx + 7.0 * hub_scale, cx + 45.0 * hub_scale),
+            };
+            rt.DrawLine(pt(ux0, tab_y + 11.0), pt(ux1, tab_y + 11.0), &brushes.accent, 2.0, None);
+
+            // 10. Subtle bottom controls legend (dynamic quick-pick range)
+            let pick_range = if num_slots >= 10 {
+                "1-0"
+            } else {
+                match num_slots {
+                    6 => "1-6",
+                    4 => "1-4",
+                    _ => "1-8",
                 }
-
-                if let Some(ref ab_brush) = accent_brush {
-                    let (ux0, ux1) = match state.mode {
-                        WheelMode::Apps => (cx - 43.0, cx - 13.0),
-                        WheelMode::Pinned => (cx + 7.0, cx + 47.0),
-                    };
-                    rt.DrawLine(pt(ux0, tab_y + 11.0), pt(ux1, tab_y + 11.0), ab_brush, 2.0, None);
+            };
+            let hint_str = match state.mode {
+                WheelMode::Apps => format!(
+                    "Move mouse or Tab to select  ·  {pick_range} quick pick  ·  P pin  ·  W close  ·  Esc cancel"
+                ),
+                WheelMode::Pinned => {
+                    "Move mouse or Tab to select  ·  P unpin  ·  Q back to Apps  ·  Esc cancel"
+                        .to_string()
                 }
-            }
-
-            // 10. Subtle bottom controls legend
-            if let Ok(hint_brush) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.42 * alpha_open), None) {
-                let hint = match state.mode {
-                    WheelMode::Apps => "Move mouse or Tab to select  ·  1-8 quick pick  ·  P pin  ·  W close  ·  Esc cancel",
-                    WheelMode::Pinned => "Move mouse or Tab to select  ·  P unpin  ·  Q back to Apps  ·  Esc cancel",
-                };
-                let hw = to_wide(hint);
-                rt.DrawText(
-                    &hw,
-                    &self.fmt_hint,
-                    &rect(cx - 320.0, cy + r_outer + 20.0, cx + 320.0, cy + r_outer + 44.0),
-                    &hint_brush,
-                    Default::default(),
-                    Default::default(),
-                );
-            }
+            };
+            let hw = to_wide(&hint_str);
+            rt.DrawText(
+                &hw,
+                &self.fmt_hint,
+                &rect(cx - 320.0, cy + r_outer + 20.0, cx + 320.0, cy + r_outer + 44.0),
+                &brushes.hint,
+                Default::default(),
+                Default::default(),
+            );
 
             let hr = rt.EndDraw(None, None);
             if hr.is_err() {

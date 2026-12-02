@@ -32,7 +32,20 @@ fn find_rc_exe() -> Option<PathBuf> {
     None
 }
 
+fn write_ver_header(out_dir: &Path) {
+    let ver = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.1.0".into());
+    let mut parts = ver.split('.');
+    let major: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let minor: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let patch: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let content = format!(
+        "#define VER_MAJOR {major}\n#define VER_MINOR {minor}\n#define VER_PATCH {patch}\n#define VER_STR \"{ver}\"\n#define VER_STR_4 \"{major}.{minor}.{patch}.0\"\n"
+    );
+    let _ = std::fs::write(out_dir.join("ver.h"), content);
+}
+
 fn main() {
+    println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rerun-if-changed=assets/setup.rc");
     println!("cargo:rerun-if-changed=../assets/RadialAltTab.ico");
     println!("cargo:rerun-if-changed=../target/release/radial-alt-tab.exe");
@@ -43,9 +56,12 @@ fn main() {
 
     if let Some(rc) = find_rc_exe() {
         let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+        write_ver_header(&out_dir);
         let res_path = out_dir.join("setup.res");
         let status = Command::new(rc)
-            .args(["/nologo", "/fo"])
+            .args(["/nologo", "/DHAVE_VER_H", "/I"])
+            .arg(&out_dir)
+            .arg("/fo")
             .arg(&res_path)
             .arg("assets/setup.rc")
             .status();

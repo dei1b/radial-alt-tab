@@ -112,29 +112,56 @@ pub fn config_path() -> PathBuf {
     config_dir().join("config.json")
 }
 
-pub fn load_config() -> AppConfig {
-    let path = config_path();
-    if let Ok(data) = fs::read_to_string(&path) {
-        if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&data) {
-            cfg.slots_per_wheel = cfg.slots_per_wheel.clamp(4, 12);
-            cfg.outer_radius = cfg.outer_radius.clamp(180.0, 360.0);
-            cfg.inner_radius = cfg.inner_radius.clamp(80.0, cfg.outer_radius - 60.0);
-            cfg.backdrop_opacity = cfg.backdrop_opacity.clamp(0.10, 0.90);
-            cfg.blur_radius = cfg.blur_radius.clamp(0.0, 36.0);
-            cfg.sound_volume = cfg.sound_volume.clamp(0.0, 1.0);
-            return cfg;
+pub fn clamp_config(cfg: &mut AppConfig) {
+    cfg.slots_per_wheel = cfg.slots_per_wheel.clamp(4, 12);
+    cfg.outer_radius = cfg.outer_radius.clamp(200.0, 340.0);
+    cfg.inner_radius = cfg.inner_radius.clamp(105.0, cfg.outer_radius - 65.0);
+    cfg.backdrop_opacity = cfg.backdrop_opacity.clamp(0.10, 0.90);
+    cfg.blur_radius = cfg.blur_radius.clamp(0.0, 36.0);
+    cfg.sound_volume = cfg.sound_volume.clamp(0.0, 1.0);
+}
+
+pub fn load_config_from(path: &std::path::Path) -> AppConfig {
+    match fs::read_to_string(path) {
+        Ok(data) => {
+            if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&data) {
+                clamp_config(&mut cfg);
+                return cfg;
+            }
+            // Corrupt config: back up instead of silently overwriting pinned apps
+            let bak = path.with_extension("json.bak");
+            let _ = fs::copy(path, bak);
+            AppConfig::default()
         }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let cfg = AppConfig::default();
+            let _ = save_config_to(path, &cfg);
+            cfg
+        }
+        Err(_) => AppConfig::default(),
     }
-    let cfg = AppConfig::default();
-    let _ = save_config(&cfg);
-    cfg
+}
+
+pub fn save_config_to(path: &std::path::Path, cfg: &AppConfig) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, &json).map_err(|e| e.to_string())?;
+    if fs::rename(&tmp, path).is_err() {
+        let _ = fs::remove_file(&tmp);
+        fs::write(path, &json).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+pub fn load_config() -> AppConfig {
+    load_config_from(&config_path())
 }
 
 pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
-    let dir = config_dir();
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-    fs::write(config_path(), json).map_err(|e| e.to_string())
+    save_config_to(&config_path(), cfg)
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -217,5 +244,51 @@ pub fn pwstr_to_string(ptr: PWSTR) -> String {
             len += 1;
         }
         String::from_utf16_lossy(std::slice::from_raw_parts(ptr.0, len))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corrupt_config_is_backed_up_and_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!(
+            "radial_alt_tab_cfg_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.json");
+        fs::write(&cfg_path, "{ not valid json !!!").unwrap();
+
+        let loaded = load_config_from(&cfg_path);
+        assert_eq!(loaded.slots_per_wheel, 8);
+        assert!(dir.join("config.json.bak").exists());
+        assert_eq!(fs::read_to_string(&cfg_path).unwrap(), "{ not valid json !!!");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn atomic_save_and_radius_clamp_work() {
+        let dir = std::env::temp_dir().join(format!(
+            "radial_alt_tab_save_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let cfg_path = dir.join("config.json");
+
+        let mut cfg = AppConfig::default();
+        cfg.outer_radius = 120.0;
+        cfg.inner_radius = 40.0;
+        save_config_to(&cfg_path, &cfg).unwrap();
+        assert!(!dir.join("config.json.tmp").exists());
+
+        let loaded = load_config_from(&cfg_path);
+        assert!((loaded.outer_radius - 200.0).abs() < 0.01);
+        assert!((loaded.inner_radius - 105.0).abs() < 0.01);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

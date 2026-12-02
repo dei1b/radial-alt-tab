@@ -3,8 +3,9 @@ use crate::config::{is_autostart_enabled, load_config, save_config, set_autostar
 use crate::hook::{WM_RADIAL_OPEN_PREVIEW, WM_RADIAL_RELOAD_CONFIG};
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::time::{Duration, Instant};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_POINT_2F,
     D2D_RECT_F,
@@ -26,19 +27,20 @@ use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_D
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
-    EndPaint, InvalidateRect, SelectObject, HBRUSH, HDC, PAINTSTRUCT, SRCCOPY,
+    EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, SelectObject, HBRUSH, HDC,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
-    GetSystemMetrics, LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW,
-    CS_VREDRAW, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, MSG, SM_CXSCREEN, SM_CYSCREEN,
-    SWP_NOZORDER, SW_RESTORE, SW_SHOW, WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SETICON, WNDCLASSEXW, WS_CAPTION, WS_EX_APPWINDOW,
-    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW,
+    GetClientRect, GetCursorPos, GetMessageW, LoadCursorW, LoadIconW, PostMessageW,
+    PostQuitMessage, RegisterClassExW, SendMessageW, SetForegroundWindow, SetWindowPos,
+    ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, ICON_BIG, ICON_SMALL, IDC_ARROW,
+    IDC_HAND, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_RESTORE, SW_SHOW, WM_DESTROY, WM_DPICHANGED,
+    WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SETICON,
+    WNDCLASSEXW, WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
 
 const WIN_W: f32 = 540.0;
@@ -103,6 +105,7 @@ struct SettingsUi {
     hovered: HitTarget,
     dragging: Option<HitTarget>,
     pressed: HitTarget,
+    last_save: Instant,
 }
 
 thread_local! {
@@ -193,6 +196,7 @@ impl SettingsUi {
                 hovered: HitTarget::None,
                 dragging: None,
                 pressed: HitTarget::None,
+                last_save: Instant::now() - Duration::from_secs(1),
             })
         }
     }
@@ -309,7 +313,7 @@ impl SettingsUi {
         HitTarget::None
     }
 
-    fn apply_slider_at(&mut self, target: HitTarget, px: i32) {
+    fn apply_slider_at(&mut self, target: HitTarget, px: i32, flush_save: bool) {
         let x = px as f32 / self.dpi_scale;
         let track = Self::slider_track_rect(0.0);
         let t = ((x - track.left) / (track.right - track.left)).clamp(0.0, 1.0);
@@ -325,27 +329,39 @@ impl SettingsUi {
             HitTarget::SliderSize => {
                 let outer = (200.0 + t * 140.0).round();
                 self.config.outer_radius = outer;
-                self.config.inner_radius = (outer * 0.515).round().clamp(80.0, outer - 60.0);
+                self.config.inner_radius = (outer * 0.515).round().clamp(105.0, outer - 65.0);
             }
             HitTarget::SliderVolume => {
                 self.config.sound_volume = (0.10 + t * 0.90).clamp(0.10, 1.0);
             }
             _ => return,
         }
-        self.persist_and_notify();
+        if flush_save || self.last_save.elapsed() >= Duration::from_millis(80) {
+            self.last_save = Instant::now();
+            self.persist_and_notify();
+        }
         self.invalidate();
     }
 
-    fn persist_and_notify(&self) {
+    fn resolve_overlay_hwnd(&mut self) -> HWND {
+        if self.overlay_hwnd.0.is_null() {
+            unsafe {
+                if let Ok(found) = FindWindowW(w!("RadialAltTabOverlayClass"), PCWSTR::null()) {
+                    if !found.0.is_null() {
+                        self.overlay_hwnd = found;
+                    }
+                }
+            }
+        }
+        self.overlay_hwnd
+    }
+
+    fn persist_and_notify(&mut self) {
         let _ = save_config(&self.config);
+        let target = self.resolve_overlay_hwnd();
         unsafe {
-            if !self.overlay_hwnd.0.is_null() {
-                let _ = PostMessageW(
-                    self.overlay_hwnd,
-                    WM_RADIAL_RELOAD_CONFIG,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
+            if !target.0.is_null() {
+                let _ = PostMessageW(target, WM_RADIAL_RELOAD_CONFIG, WPARAM(0), LPARAM(0));
             }
         }
     }
@@ -387,16 +403,14 @@ impl SettingsUi {
                 self.config.pinned = pinned;
                 self.persist_and_notify();
             }
-            HitTarget::BtnPreview => unsafe {
-                if !self.overlay_hwnd.0.is_null() {
-                    let _ = PostMessageW(
-                        self.overlay_hwnd,
-                        WM_RADIAL_OPEN_PREVIEW,
-                        WPARAM(0),
-                        LPARAM(0),
-                    );
+            HitTarget::BtnPreview => {
+                let target = self.resolve_overlay_hwnd();
+                unsafe {
+                    if !target.0.is_null() {
+                        let _ = PostMessageW(target, WM_RADIAL_OPEN_PREVIEW, WPARAM(0), LPARAM(0));
+                    }
                 }
-            },
+            }
             HitTarget::BtnDone => unsafe {
                 let _ = DestroyWindow(self.hwnd);
                 return;
@@ -963,7 +977,7 @@ unsafe extern "system" fn settings_wnd_proc(
             let (x, y) = lparam_xy(lparam);
             with_settings(|ui| {
                 if let Some(drag) = ui.dragging {
-                    ui.apply_slider_at(drag, x);
+                    ui.apply_slider_at(drag, x, false);
                 } else {
                     let hit = ui.hit_test(x, y);
                     if hit != ui.hovered {
@@ -971,6 +985,30 @@ unsafe extern "system" fn settings_wnd_proc(
                         ui.invalidate();
                     }
                 }
+            });
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            let new_dpi = (wparam.0 & 0xFFFF) as f32;
+            let suggested = lparam.0 as *const RECT;
+            with_settings(|ui| {
+                if new_dpi > 0.0 {
+                    ui.dpi_scale = new_dpi / 96.0;
+                }
+                ui.rt = None;
+                if !suggested.is_null() {
+                    let r = &*suggested;
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        r.left,
+                        r.top,
+                        r.right - r.left,
+                        r.bottom - r.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                ui.invalidate();
             });
             LRESULT(0)
         }
@@ -998,7 +1036,7 @@ unsafe extern "system" fn settings_wnd_proc(
                     | HitTarget::SliderVolume => {
                         ui.dragging = Some(hit);
                         SetCapture(hwnd);
-                        ui.apply_slider_at(hit, x);
+                        ui.apply_slider_at(hit, x, false);
                     }
                     _ => {
                         ui.pressed = hit;
@@ -1012,7 +1050,7 @@ unsafe extern "system" fn settings_wnd_proc(
             with_settings(|ui| {
                 if let Some(drag) = ui.dragging.take() {
                     let _ = ReleaseCapture();
-                    ui.apply_slider_at(drag, x);
+                    ui.apply_slider_at(drag, x, true);
                     if drag == HitTarget::SliderVolume && ui.config.sound_enabled {
                         play_preview_tick(ui.config.sound_volume);
                     }
@@ -1103,6 +1141,24 @@ pub fn open_settings_window(overlay_hwnd: HWND) {
             return;
         };
 
+        let mut cursor = POINT::default();
+        let _ = GetCursorPos(&mut cursor);
+        let hmon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let work = if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            mi.rcWork
+        } else {
+            RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            }
+        };
+
         let dpi = GetDpiForWindow(hwnd).max(96);
         let scale = dpi as f32 / 96.0;
         let mut wr = RECT {
@@ -1114,8 +1170,8 @@ pub fn open_settings_window(overlay_hwnd: HWND) {
         let _ = AdjustWindowRectExForDpi(&mut wr, style, false, ex_style, dpi);
         let ww = wr.right - wr.left;
         let wh = wr.bottom - wr.top;
-        let sx = (GetSystemMetrics(SM_CXSCREEN) - ww) / 2;
-        let sy = (GetSystemMetrics(SM_CYSCREEN) - wh) / 2;
+        let sx = work.left + ((work.right - work.left) - ww) / 2;
+        let sy = work.top + ((work.bottom - work.top) - wh) / 2;
         let _ = SetWindowPos(hwnd, None, sx, sy, ww, wh, SWP_NOZORDER);
 
         let dark: u32 = 1;
