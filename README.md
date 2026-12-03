@@ -82,7 +82,7 @@ Wyndial is licensed under the [MIT License](LICENSE), allowing use, modification
 
 ## Code signing policy
 
-Release executables are currently unsigned. The project plans to apply for free open-source signing through SignPath Foundation. Signing depends on acceptance into the program and integration with the release workflow.
+Release executables are unsigned. Public releases use the standard build. Signing and UIAccess deployment are paused.
 
 - Maintainer and release approver — [dei1b](https://github.com/dei1b).
 - Release artifacts are built from this repository using the [GitHub Actions release workflow](.github/workflows/release.yml).
