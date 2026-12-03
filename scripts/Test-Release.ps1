@@ -11,7 +11,7 @@ if (-not $mt) { throw 'Windows SDK mt.exe is required for manifest verification'
 
 function Test-Executable([string]$Path, [string]$Level, [string]$Access) {
     $binary = Get-Item -LiteralPath $Path
-    if ($binary.VersionInfo.ProductName -notlike 'Wyndial*') {
+    if ($binary.VersionInfo.ProductName -ne 'Wyndial') {
         throw "Unexpected product name in $Path"
     }
     $manifest = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString() + '.manifest')

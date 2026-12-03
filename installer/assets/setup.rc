@@ -28,7 +28,7 @@ BEGIN
             VALUE "FileVersion", VER_STR_4
             VALUE "InternalName", "Wyndial-Setup"
             VALUE "OriginalFilename", "Wyndial-Setup.exe"
-            VALUE "ProductName", "Wyndial Installer"
+            VALUE "ProductName", "Wyndial"
             VALUE "ProductVersion", VER_STR
         END
     END
