@@ -21,7 +21,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "radial-alt-tab-setup"
+name = "wyndial-setup"
 version = "0.1.0"
 dependencies = [
  "windows",

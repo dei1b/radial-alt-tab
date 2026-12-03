@@ -8,7 +8,7 @@
 #define VER_STR_4 "0.1.0.0"
 #endif
 
-1 ICON "../../assets/RadialAltTab.ico"
+1 ICON "../../assets/Wyndial.ico"
 
 1 VERSIONINFO
 FILEVERSION VER_MAJOR,VER_MINOR,VER_PATCH,0
@@ -24,11 +24,11 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "CompanyName", "dei1b"
-            VALUE "FileDescription", "Radial Alt-Tab Setup"
+            VALUE "FileDescription", "Wyndial Setup"
             VALUE "FileVersion", VER_STR_4
-            VALUE "InternalName", "RadialAltTab-Setup"
-            VALUE "OriginalFilename", "RadialAltTab-Setup.exe"
-            VALUE "ProductName", "Radial Alt-Tab Installer"
+            VALUE "InternalName", "Wyndial-Setup"
+            VALUE "OriginalFilename", "Wyndial-Setup.exe"
+            VALUE "ProductName", "Wyndial Installer"
             VALUE "ProductVersion", VER_STR
         END
     END

@@ -45,10 +45,29 @@ fn write_ver_header(out_dir: &Path) {
 }
 
 fn main() {
+    // Release manifests are embedded by the MSVC linker. Debug test runners
+    // remain runnable while the optional UIAccess binary awaits signing.
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && env::var("PROFILE").as_deref() == Ok("release")
+    {
+        let uiaccess = env::var_os("CARGO_FEATURE_UIACCESS").is_some();
+        let level = if uiaccess { "requireAdministrator" } else { "asInvoker" };
+        let access = false;
+        println!("cargo:rustc-link-arg-bin=wyndial-setup=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg-bin=wyndial-setup=/MANIFESTUAC:level='{level}' uiAccess='{access}'");
+    }
+    println!("cargo:rerun-if-env-changed=WYNDIAL_APP_PAYLOAD");
+    let payload = env::var_os("WYNDIAL_APP_PAYLOAD")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap())
+            .join("../target/release/wyndial.exe"));
+    let payload = payload.canonicalize().expect("Build the app first or set WYNDIAL_APP_PAYLOAD");
+    println!("cargo:rerun-if-changed={}", payload.display());
+    println!("cargo:rustc-env=WYNDIAL_APP_PAYLOAD={}", payload.display());
     println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rerun-if-changed=assets/setup.rc");
-    println!("cargo:rerun-if-changed=../assets/RadialAltTab.ico");
-    println!("cargo:rerun-if-changed=../target/release/radial-alt-tab.exe");
+    println!("cargo:rerun-if-changed=../assets/Wyndial.ico");
+
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;

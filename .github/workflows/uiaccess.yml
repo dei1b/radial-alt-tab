@@ -1,0 +1,98 @@
+name: Signed UIAccess installer
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  uiaccess:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+      SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+      SIGNPATH_SIGNING_POLICY_SLUG: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+      SIGNPATH_APP_ARTIFACT_CONFIGURATION: ${{ vars.SIGNPATH_APP_ARTIFACT_CONFIGURATION }}
+      SIGNPATH_SETUP_ARTIFACT_CONFIGURATION: ${{ vars.SIGNPATH_SETUP_ARTIFACT_CONFIGURATION }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check signing enrollment configuration
+        shell: pwsh
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        run: |
+          $required = @(
+            'SIGNPATH_ORGANIZATION_ID', 'SIGNPATH_PROJECT_SLUG',
+            'SIGNPATH_SIGNING_POLICY_SLUG', 'SIGNPATH_APP_ARTIFACT_CONFIGURATION',
+            'SIGNPATH_SETUP_ARTIFACT_CONFIGURATION', 'SIGNPATH_API_TOKEN'
+          )
+          foreach ($name in $required) {
+            if (-not [Environment]::GetEnvironmentVariable($name)) {
+              throw "Complete SignPath enrollment and configure $name before running this workflow."
+            }
+          }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Test app
+        run: cargo test --locked
+      - name: Build unsigned UIAccess candidate
+        shell: pwsh
+        run: .\build-uiaccess.ps1 -Stage App
+      - name: Upload app for signing
+        id: unsigned-app
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-uiaccess-app
+          path: dist/uiaccess/Wyndial.exe
+          if-no-files-found: error
+      - name: Sign app
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ env.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ env.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ env.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ env.SIGNPATH_APP_ARTIFACT_CONFIGURATION }}
+          github-artifact-id: ${{ steps.unsigned-app.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
+          output-artifact-directory: signed-app
+      - name: Build installer with verified signed app
+        shell: pwsh
+        run: .\build-uiaccess.ps1 -Stage Installer -SignedApp signed-app/Wyndial.exe
+      - name: Upload installer for signing
+        id: unsigned-setup
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-uiaccess-setup
+          path: dist/uiaccess/Wyndial-UIAccess-Setup.exe
+          if-no-files-found: error
+      - name: Sign installer
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ env.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ env.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ env.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ env.SIGNPATH_SETUP_ARTIFACT_CONFIGURATION }}
+          github-artifact-id: ${{ steps.unsigned-setup.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
+          output-artifact-directory: signed-setup
+      - name: Verify signed release
+        shell: pwsh
+        run: >-
+          .\scripts\Test-Release.ps1
+          -AppPath signed-app/Wyndial.exe
+          -SetupPath signed-setup/Wyndial-UIAccess-Setup.exe
+          -UiAccess -RequireSignature
+      - name: Upload verified installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: Wyndial-UIAccess-Setup
+          path: signed-setup/Wyndial-UIAccess-Setup.exe
+          if-no-files-found: error

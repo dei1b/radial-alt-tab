@@ -1127,7 +1127,7 @@ pub fn open_settings_window(overlay_hwnd: HWND) {
         let Ok(hwnd) = CreateWindowExW(
             ex_style,
             class_name,
-            w!("Radial Alt-Tab Settings"),
+            w!("Wyndial Settings"),
             style,
             0,
             0,

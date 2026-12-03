@@ -884,7 +884,7 @@ impl AppState {
             };
             let _ = AppendMenuW(hmenu, autostart_flags, MENU_AUTOSTART, w!("Start with Windows"));
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(hmenu, MF_STRING, MENU_EXIT, w!("Exit Radial Alt-Tab"));
+            let _ = AppendMenuW(hmenu, MF_STRING, MENU_EXIT, w!("Exit Wyndial"));
 
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
@@ -982,7 +982,7 @@ fn add_tray_icon(hwnd: HWND, hicon: windows::Win32::UI::WindowsAndMessaging::HIC
             hIcon: hicon,
             ..Default::default()
         };
-        let tip = "Radial Alt-Tab (Hold Alt+Tab)";
+        let tip = "Wyndial (Hold Alt+Tab)";
         for (i, ch) in tip.encode_utf16().enumerate().take(nid.szTip.len() - 1) {
             nid.szTip[i] = ch;
         }
@@ -1180,7 +1180,7 @@ pub fn run_app(open_preview_on_start: bool, open_settings_on_start: bool) -> Res
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
             class_name,
-            w!("Radial Alt-Tab"),
+            w!("Wyndial"),
             WS_POPUP,
             0,
             0,

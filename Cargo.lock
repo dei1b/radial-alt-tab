@@ -33,7 +33,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "radial-alt-tab"
+name = "wyndial"
 version = "0.1.0"
 dependencies = [
  "serde",

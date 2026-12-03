@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 $repoDir = $PSScriptRoot
-$setupExe = Join-Path $repoDir "dist\RadialAltTab-Setup.exe"
+$setupExe = Join-Path $repoDir "dist\Wyndial-Setup.exe"
 
 if ($Rebuild -or !(Test-Path $setupExe)) {
     & (Join-Path $repoDir "build-release.ps1")
@@ -14,10 +14,10 @@ if ($Rebuild -or !(Test-Path $setupExe)) {
 
 $p = Start-Process -FilePath $setupExe -ArgumentList "--silent" -Wait -PassThru
 if ($p.ExitCode -ne 0) {
-    throw "RadialAltTab-Setup.exe --silent failed with exit code $($p.ExitCode)"
+    throw "Wyndial-Setup.exe --silent failed with exit code $($p.ExitCode)"
 }
 
-$targetExe = Join-Path $env:LOCALAPPDATA "Programs\RadialAltTab\RadialAltTab.exe"
+$targetExe = Join-Path $env:LOCALAPPDATA "Programs\RadialAltTab\Wyndial.exe"
 Write-Output "Installed successfully: $targetExe"
 
 if ($Launch) {

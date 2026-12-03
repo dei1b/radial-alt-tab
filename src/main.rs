@@ -56,7 +56,7 @@ fn main() {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
 
             if let Err(e) = overlay::run_app(preview, open_settings) {
-                eprintln!("Radial Alt-Tab error: {e}");
+                eprintln!("Wyndial error: {e}");
             }
 
             CoUninitialize();

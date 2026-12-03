@@ -1,10 +1,13 @@
 [package]
-name = "radial-alt-tab"
+name = "wyndial"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/dei1b/radial-alt-tab"
+repository = "https://github.com/dei1b/wyndial"
 description = "GTA-style radial weapon wheel Alt+Tab window switcher for Windows"
+
+[features]
+uiaccess = []
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

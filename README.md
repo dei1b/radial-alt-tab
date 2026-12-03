@@ -1,10 +1,12 @@
-# Radial Alt-Tab
+# Wyndial
+
+Formerly Radial Alt-Tab.
 
 A native, ultra-lightweight GTA-style radial weapon wheel `Alt+Tab` window switcher for Windows 10 & 11 — written in Rust with GPU-accelerated Direct3D 11, Direct2D 1.1, DirectWrite, and DirectComposition locked to your monitor's native refresh rate (VSync).
 
 ## Features
 - **GTA Weapon-Wheel Layout**: Obsidian radial ring with luminous blue highlight sweep, directional inner hub glow, and smooth per-slot icon hover scaling.
-- **Native VSync GPU Rendering**: Direct3D 11 + Direct2D 1.1 + DirectComposition flip-model swapchain locked to your monitor's refresh rate with **0% idle CPU** and **~1.8 MB idle Working Set**.
+- **Native VSync GPU Rendering**: Direct3D 11 + Direct2D 1.1 + DirectComposition flip-model swapchain locked to your monitor's refresh rate with low idle CPU usage and delayed release of full-screen GPU resources after the wheel closes.
 - **In-App Settings UI**: Right-click the tray icon → **Settings...** to visually customize accent color (8 swatches), blur radius, backdrop dim, wheel size, slot count (`6`/`8`/`10`/`12`), trigger hotkey, mouse aim, sound effects, and Windows startup.
 - **Optional GTA-Style Sound Effects**: Synthesized zero-dependency open, tick, tab, and select audio feedback with adjustable volume.
 - **Customizable Trigger Hotkeys**: Choose between `Alt+Tab`, `Alt+` `, `Caps Lock`, or `Alt+Space`.
@@ -35,7 +37,9 @@ Right-click the radial wheel icon in the Windows system tray to:
 - **Open Config Folder** (`%APPDATA%\RadialAltTab\config.json`)
 - **Reload Config**
 - **Start with Windows** (toggle auto-start on login)
-- **Exit Radial Alt-Tab**
+- **Exit Wyndial**
+
+The configuration folder retains its original name for compatibility with existing installations.
 
 ## Configuration (`%APPDATA%\RadialAltTab\config.json`)
 
@@ -67,14 +71,14 @@ Requires Rust (`x86_64-pc-windows-msvc`) and Visual Studio Build Tools on Window
 .\build-release.ps1
 ```
 
-Outputs `dist\RadialAltTab-Setup.exe` and `dist\RadialAltTab-Portable.exe`.
+Outputs `dist\Wyndial-Setup.exe` and `dist\Wyndial-Portable.exe`.
 
 ## Notes
 - **Elevated (Administrator) windows**: Due to Windows UIPI security rules, if an Administrator window currently has focus, a non-elevated keyboard hook cannot intercept `Alt+Tab` while inside that window. Run the executable as Administrator if you frequently switch away from elevated terminals/tools.
 
 ## License
 
-Radial Alt-Tab is licensed under the [MIT License](LICENSE), allowing use, modification, redistribution, and commercial use with the required copyright and license notices. Third-party dependencies retain their respective licenses.
+Wyndial is licensed under the [MIT License](LICENSE), allowing use, modification, redistribution, and commercial use with the required copyright and license notices. Third-party dependencies retain their respective licenses.
 
 ## Code signing policy
 
@@ -85,8 +89,8 @@ Release executables are currently unsigned. The project plans to apply for free 
 - Each signed release will require maintainer approval and identify its source tag or commit.
 - Signed artifacts will be identified in the corresponding GitHub release notes.
 
-UIAccess support requires additional manifest, trusted-signing, and protected-installation changes. The current build runs without UIAccess.
+The standard build runs without UIAccess. The optional UIAccess release pipeline builds a trusted-signed installer for a protected Program Files installation. Enrollment, signing credentials, and verification on Windows are required before distributing that build. See [UIAccess release instructions](UIACCESS.md).
 
 ## Privacy
 
-Radial Alt-Tab processes window titles, executable paths, and icons locally to display the switcher. Pinned applications and preferences are stored in the local configuration file described above. The application includes no telemetry, analytics, or automatic update checks. Applications launched through pinned entries and Windows shell services follow their own network behavior.
+Wyndial processes window titles, executable paths, and icons locally to display the switcher. Pinned applications and preferences are stored in the local configuration file described above. The application includes no telemetry, analytics, or automatic update checks. Applications launched through pinned entries and Windows shell services follow their own network behavior.

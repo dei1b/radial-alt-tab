@@ -45,9 +45,20 @@ fn write_ver_header(out_dir: &Path) {
 }
 
 fn main() {
+    // Release manifests are embedded by the MSVC linker. Debug test runners
+    // remain runnable while the optional UIAccess binary awaits signing.
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && env::var("PROFILE").as_deref() == Ok("release")
+    {
+        let uiaccess = env::var_os("CARGO_FEATURE_UIACCESS").is_some();
+        let level = "asInvoker";
+        let access = uiaccess;
+        println!("cargo:rustc-link-arg-bin=wyndial=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg-bin=wyndial=/MANIFESTUAC:level='{level}' uiAccess='{access}'");
+    }
     println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rerun-if-changed=assets/app.rc");
-    println!("cargo:rerun-if-changed=assets/RadialAltTab.ico");
+    println!("cargo:rerun-if-changed=assets/Wyndial.ico");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;

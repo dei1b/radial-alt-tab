@@ -20,15 +20,29 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
-      - name: Build RadialAltTab-Setup.exe and Portable binary
+      - name: Test app
+        run: cargo test --locked
+
+      - name: Build Wyndial-Setup.exe and Portable binary
         shell: pwsh
         run: .\build-release.ps1
+
+      - name: Verify standard release manifests
+        shell: pwsh
+        run: ./scripts/Test-Release.ps1 -AppPath dist/Wyndial-Portable.exe -SetupPath dist/Wyndial-Setup.exe
+
+      - name: Upload unsigned build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Wyndial-unsigned
+          path: dist/*.exe
+          if-no-files-found: error
 
       - name: Upload Release Assets
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/RadialAltTab-Setup.exe
-            dist/RadialAltTab-Portable.exe
+            dist/Wyndial-Setup.exe
+            dist/Wyndial-Portable.exe
           generate_release_notes: true

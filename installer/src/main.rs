@@ -63,14 +63,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
 
-const APP_BYTES: &[u8] = include_bytes!("../../target/release/radial-alt-tab.exe");
-const ICO_BYTES: &[u8] = include_bytes!("../../assets/RadialAltTab.ico");
+const APP_BYTES: &[u8] = include_bytes!(env!("WYNDIAL_APP_PAYLOAD"));
+const ICO_BYTES: &[u8] = include_bytes!("../../assets/Wyndial.ico");
 
-const APP_NAME: &str = "Radial Alt-Tab";
+const APP_NAME: &str = "Wyndial";
+// Keep the installation and registry identity compatible with previous releases.
 const APP_ID: &str = "RadialAltTab";
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const PUBLISHER: &str = "dei1b";
-const REPO_URL: &str = "https://github.com/dei1b/radial-alt-tab";
+const REPO_URL: &str = "https://github.com/dei1b/wyndial";
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\RadialAltTab";
@@ -88,11 +89,25 @@ fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
-fn install_dir() -> PathBuf {
-    let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into());
-    PathBuf::from(base).join("Programs").join(APP_ID)
+fn install_dir() -> Result<PathBuf, String> {
+    #[cfg(feature = "uiaccess")]
+    unsafe {
+        use windows::Win32::UI::Shell::{
+            SHGetKnownFolderPath, FOLDERID_ProgramFiles, KF_FLAG_DEFAULT,
+        };
+        use windows::Win32::System::Com::CoTaskMemFree;
+        let folder = SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None)
+            .map_err(|e| format!("Could not locate Program Files: {e}"))?;
+        let path = folder.to_string().map_err(|e| e.to_string());
+        CoTaskMemFree(Some(folder.0 as *const c_void));
+        return path.map(|p| PathBuf::from(p).join("Wyndial"));
+    }
+    #[cfg(not(feature = "uiaccess"))]
+    {
+        let base = std::env::var("LOCALAPPDATA").map_err(|e| e.to_string())?;
+        Ok(PathBuf::from(base).join("Programs").join(APP_ID))
+    }
 }
-
 fn start_menu_shortcut_path() -> PathBuf {
     let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
     PathBuf::from(base)
@@ -233,12 +248,12 @@ struct InstallOptions {
 fn perform_install(opts: &InstallOptions) -> Result<PathBuf, String> {
     stop_running_app();
 
-    let dir = install_dir();
+    let dir = install_dir()?;
     fs::create_dir_all(&dir).map_err(|e| format!("Could not create install folder: {e}"))?;
 
-    let target_exe = dir.join("RadialAltTab.exe");
-    let old_exe = dir.join("RadialAltTab.exe.old");
-    let icon_path = dir.join("RadialAltTab.ico");
+    let target_exe = dir.join("Wyndial.exe");
+    let old_exe = dir.join("Wyndial.exe.old");
+    let icon_path = dir.join("Wyndial.ico");
     let uninstaller_exe = dir.join("Uninstall.exe");
 
     let _ = fs::remove_file(&old_exe);
@@ -267,7 +282,7 @@ fn perform_install(opts: &InstallOptions) -> Result<PathBuf, String> {
         }
     }
     if let Some(e) = last_err {
-        return Err(format!("Could not write RadialAltTab.exe (is it still running?): {e}"));
+        return Err(format!("Could not write Wyndial.exe (is it still running?): {e}"));
     }
 
     fs::write(&icon_path, ICO_BYTES).map_err(|e| format!("Could not write icon: {e}"))?;
@@ -331,7 +346,16 @@ fn perform_install(opts: &InstallOptions) -> Result<PathBuf, String> {
         let _ = RegCloseKey(hkey);
     }
 
-    if opts.launch_after {
+    // Retire files and shortcuts owned by the previous product name after the
+    // replacement and registration have succeeded.
+    let _ = fs::remove_file(dir.join("RadialAltTab.exe"));
+    let _ = fs::remove_file(dir.join("RadialAltTab.ico"));
+    let legacy_shortcut = start_menu_shortcut_path().with_file_name("Radial Alt-Tab.lnk");
+    let _ = fs::remove_file(legacy_shortcut);
+    let legacy_desktop = desktop_shortcut_path().with_file_name("Radial Alt-Tab.lnk");
+    let _ = fs::remove_file(legacy_desktop);
+
+    if opts.launch_after && !cfg!(feature = "uiaccess") {
         unsafe {
             let exe_w = to_wide_null(&target_exe.to_string_lossy());
             let dir_w = to_wide_null(&dir.to_string_lossy());
@@ -361,9 +385,9 @@ fn perform_uninstall() -> Result<(), String> {
         let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(key_w.as_ptr()));
     }
 
-    let dir = install_dir();
-    let _ = fs::remove_file(dir.join("RadialAltTab.exe"));
-    let _ = fs::remove_file(dir.join("RadialAltTab.ico"));
+    let dir = install_dir()?;
+    let _ = fs::remove_file(dir.join("Wyndial.exe"));
+    let _ = fs::remove_file(dir.join("Wyndial.ico"));
 
     // Schedule clean removal of install folder (including running Uninstall.exe) after exit
     let dir_str = dir.to_string_lossy().to_string();
@@ -508,12 +532,12 @@ impl SetupUi {
                     start_menu: true,
                     desktop: false,
                     autostart: true,
-                    launch_after: true,
+                    launch_after: !cfg!(feature = "uiaccess"),
                 },
                 hovered: HitTarget::None,
                 pressed: HitTarget::None,
                 status_msg: String::new(),
-                install_path_display: install_dir().to_string_lossy().to_string(),
+                install_path_display: install_dir()?.to_string_lossy().to_string(),
             })
         }
     }
@@ -575,7 +599,7 @@ impl SetupUi {
             if pt_in(x, y, Self::checkbox_rect(2)) {
                 return HitTarget::CheckAutostart;
             }
-            if pt_in(x, y, Self::checkbox_rect(3)) {
+            if !cfg!(feature = "uiaccess") && pt_in(x, y, Self::checkbox_rect(3)) {
                 return HitTarget::CheckLaunch;
             }
         }
@@ -595,7 +619,11 @@ impl SetupUi {
                 Screen::InstallReady => match perform_install(&self.opts) {
                     Ok(_) => {
                         self.screen = Screen::InstallDone;
-                        self.status_msg = "Press Alt + Tab anywhere to summon the radial wheel.".into();
+                        self.status_msg = if cfg!(feature = "uiaccess") {
+                            "Open Wyndial from the Start Menu to begin.".into()
+                        } else {
+                            "Press Alt + Tab anywhere to summon the radial wheel.".into()
+                        };
                     }
                     Err(e) => {
                         self.screen = Screen::Error;
@@ -605,7 +633,7 @@ impl SetupUi {
                 Screen::UninstallConfirm => match perform_uninstall() {
                     Ok(_) => {
                         self.screen = Screen::UninstallDone;
-                        self.status_msg = "Radial Alt-Tab has been removed from your PC.".into();
+                        self.status_msg = "Wyndial has been removed from your PC.".into();
                     }
                     Err(e) => {
                         self.screen = Screen::Error;
@@ -765,7 +793,7 @@ impl SetupUi {
             self.draw_wheel_emblem(rt, 58.0, 51.0, 27.0);
 
             if let Some(ref wb) = white {
-                let title = to_wide("Radial Alt-Tab");
+                let title = to_wide("Wyndial");
                 rt.DrawText(&title, &self.fmt_title, &rect(100.0, 24.0, WIN_W - 24.0, 54.0), wb, Default::default(), Default::default());
             }
             if let Some(ref mb) = muted {
@@ -799,11 +827,12 @@ impl SetupUi {
                     let rows = [
                         ("Create Start Menu shortcut", self.opts.start_menu, HitTarget::CheckStartMenu),
                         ("Create Desktop shortcut", self.opts.desktop, HitTarget::CheckDesktop),
-                        ("Start Radial Alt-Tab with Windows", self.opts.autostart, HitTarget::CheckAutostart),
-                        ("Launch Radial Alt-Tab after installation", self.opts.launch_after, HitTarget::CheckLaunch),
+                        ("Start Wyndial with Windows", self.opts.autostart, HitTarget::CheckAutostart),
+                        ("Launch Wyndial after installation", self.opts.launch_after, HitTarget::CheckLaunch),
                     ];
 
-                    for (idx, (label, checked, hit)) in rows.iter().enumerate() {
+                    let row_count = if cfg!(feature = "uiaccess") { 3 } else { 4 };
+                    for (idx, (label, checked, hit)) in rows[..row_count].iter().enumerate() {
                         let r = Self::checkbox_rect(idx);
                         if self.hovered == *hit {
                             if let Ok(hb) = rt.CreateSolidColorBrush(&col(1.0, 1.0, 1.0, 0.045), None) {
@@ -847,7 +876,7 @@ impl SetupUi {
                         rt.DrawLine(pt(WIN_W * 0.5 - 10.0, 168.0), pt(WIN_W * 0.5 - 3.0, 175.0), wb, 3.0, None);
                         rt.DrawLine(pt(WIN_W * 0.5 - 3.0, 175.0), pt(WIN_W * 0.5 + 11.0, 160.0), wb, 3.0, None);
 
-                        let done_t = to_wide("Radial Alt-Tab is installed!");
+                        let done_t = to_wide("Wyndial is installed!");
                         let _ = self.fmt_title.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                         rt.DrawText(&done_t, &self.fmt_title, &rect(24.0, 204.0, WIN_W - 24.0, 236.0), wb, Default::default(), Default::default());
                         let _ = self.fmt_title.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -861,11 +890,11 @@ impl SetupUi {
                 }
                 Screen::UninstallConfirm => {
                     if let Some(ref wb) = white {
-                        let q = to_wide("Uninstall Radial Alt-Tab from this PC?");
+                        let q = to_wide("Uninstall Wyndial from this PC?");
                         rt.DrawText(&q, &self.fmt_label, &rect(28.0, 134.0, WIN_W - 28.0, 164.0), wb, Default::default(), Default::default());
                     }
                     if let Some(ref mb) = muted {
-                        let d1 = to_wide("This will stop Radial Alt-Tab, remove the app files, Start Menu");
+                        let d1 = to_wide("This will stop Wyndial, remove the app files, Start Menu");
                         let d2 = to_wide("shortcut, auto-start entry, and Installed Apps registration.");
                         rt.DrawText(&d1, &self.fmt_subtitle, &rect(28.0, 174.0, WIN_W - 28.0, 198.0), mb, Default::default(), Default::default());
                         rt.DrawText(&d2, &self.fmt_subtitle, &rect(28.0, 196.0, WIN_W - 28.0, 220.0), mb, Default::default(), Default::default());
@@ -1117,9 +1146,9 @@ fn main() {
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
         let ex_style = WS_EX_APPWINDOW;
         let title = if uninstall {
-            w!("Uninstall Radial Alt-Tab")
+            w!("Uninstall Wyndial")
         } else {
-            w!("Radial Alt-Tab Setup")
+            w!("Wyndial Setup")
         };
 
         // Initial create to query exact monitor DPI
@@ -1200,5 +1229,19 @@ fn main() {
         }
 
         CoUninitialize();
+    }
+}
+
+#[cfg(test)]
+mod installation_tests {
+    use super::*;
+
+    #[test]
+    fn installation_scope_matches_build_flavor() {
+        let path = install_dir().unwrap();
+        #[cfg(feature = "uiaccess")]
+        assert_eq!(path, PathBuf::from(std::env::var("ProgramFiles").unwrap()).join("Wyndial"));
+        #[cfg(not(feature = "uiaccess"))]
+        assert_eq!(path, PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("Programs").join(APP_ID));
     }
 }
