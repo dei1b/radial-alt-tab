@@ -71,3 +71,22 @@ Outputs `dist\RadialAltTab-Setup.exe` and `dist\RadialAltTab-Portable.exe`.
 
 ## Notes
 - **Elevated (Administrator) windows**: Due to Windows UIPI security rules, if an Administrator window currently has focus, a non-elevated keyboard hook cannot intercept `Alt+Tab` while inside that window. Run the executable as Administrator if you frequently switch away from elevated terminals/tools.
+
+## License
+
+Radial Alt-Tab is licensed under the [MIT License](LICENSE), allowing use, modification, redistribution, and commercial use with the required copyright and license notices. Third-party dependencies retain their respective licenses.
+
+## Code signing policy
+
+Release executables are currently unsigned. The project plans to apply for free open-source signing through SignPath Foundation. Signing depends on acceptance into the program and integration with the release workflow.
+
+- Maintainer and release approver — [dei1b](https://github.com/dei1b).
+- Release artifacts are built from this repository using the [GitHub Actions release workflow](.github/workflows/release.yml).
+- Each signed release will require maintainer approval and identify its source tag or commit.
+- Signed artifacts will be identified in the corresponding GitHub release notes.
+
+UIAccess support requires additional manifest, trusted-signing, and protected-installation changes. The current build runs without UIAccess.
+
+## Privacy
+
+Radial Alt-Tab processes window titles, executable paths, and icons locally to display the switcher. Pinned applications and preferences are stored in the local configuration file described above. The application includes no telemetry, analytics, or automatic update checks. Applications launched through pinned entries and Windows shell services follow their own network behavior.

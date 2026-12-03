@@ -2,6 +2,8 @@
 name = "radial-alt-tab"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
+repository = "https://github.com/dei1b/radial-alt-tab"
 description = "GTA-style radial weapon wheel Alt+Tab window switcher for Windows"
 
 [dependencies]

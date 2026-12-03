@@ -122,9 +122,9 @@ pub fn clamp_config(cfg: &mut AppConfig) {
 }
 
 pub fn load_config_from(path: &std::path::Path) -> AppConfig {
-    match fs::read_to_string(path) {
+    match fs::read(path) {
         Ok(data) => {
-            if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&data) {
+            if let Ok(mut cfg) = serde_json::from_slice::<AppConfig>(&data) {
                 clamp_config(&mut cfg);
                 return cfg;
             }
@@ -147,11 +147,24 @@ pub fn save_config_to(path: &std::path::Path, cfg: &AppConfig) -> Result<(), Str
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, &json).map_err(|e| e.to_string())?;
-    if fs::rename(&tmp, path).is_err() {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SAVE_ID: AtomicU64 = AtomicU64::new(0);
+    let (tmp, mut file) = loop {
+        let id = SAVE_ID.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_extension(format!("json.{}.{}.tmp", std::process::id(), id));
+        match fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    let result = file.write_all(json.as_bytes()).and_then(|_| file.sync_all());
+    drop(file);
+    let result = result.and_then(|_| fs::rename(&tmp, path));
+    if let Err(e) = result {
         let _ = fs::remove_file(&tmp);
-        fs::write(path, &json).map_err(|e| e.to_string())?;
+        return Err(e.to_string());
     }
     Ok(())
 }
@@ -290,5 +303,62 @@ mod tests {
         assert!((loaded.inner_radius - 105.0).abs() < 0.01);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod persistence_regressions {
+    use super::*;
+
+    #[test]
+    fn invalid_utf8_is_backed_up_byte_for_byte() {
+        let dir = std::env::temp_dir().join(format!("radial_utf8_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let bytes = [0xff, 0xfe, b'{'];
+        fs::write(&path, bytes).unwrap();
+        load_config_from(&path);
+        assert_eq!(fs::read(path.with_extension("json.bak")).unwrap(), bytes);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_replacement_preserves_destination_and_cleans_staging() {
+        let dir = std::env::temp_dir().join(format!("radial_locked_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        fs::write(&path, b"original").unwrap();
+        use std::os::windows::fs::OpenOptionsExt;
+        let locked = fs::OpenOptions::new().read(true).share_mode(3).open(&path).unwrap();
+        assert!(save_config_to(&path, &AppConfig::default()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        drop(locked);
+        save_config_to(&path, &AppConfig::default()).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn concurrent_saves_leave_complete_json() {
+        let dir = std::env::temp_dir().join(format!("radial_concurrent_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let threads: Vec<_> = (0..8).map(|i| {
+            let path = path.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                let mut cfg = AppConfig::default();
+                cfg.pinned.push(PinnedApp { name: i.to_string(), exe_path: "test.exe".into(), aumid: None });
+                barrier.wait();
+                save_config_to(&path, &cfg)
+            })
+        }).collect();
+        for thread in threads { thread.join().unwrap().unwrap(); }
+        let cfg: AppConfig = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(cfg.pinned.len(), 1);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

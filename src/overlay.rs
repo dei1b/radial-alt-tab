@@ -9,7 +9,7 @@ use crate::hook::{
     WM_RADIAL_RELOAD_CONFIG, WM_RADIAL_SELECT_SLOT, WM_RADIAL_SWITCH_MODE, WM_RADIAL_TAB,
     WM_RADIAL_TOGGLE_PIN, WM_TRAY_ICON,
 };
-use crate::icons::IconCache;
+use crate::icons::IconLoader;
 use crate::renderer::{shortest_angle_diff, RenderState, SlotRenderItem, WheelMode, WheelRenderer};
 use crate::settings_ui;
 use crate::windows_enum::{
@@ -158,7 +158,7 @@ struct AppState {
     hwnd: HWND,
     config: AppConfig,
     renderer: WheelRenderer,
-    icon_cache: IconCache,
+    icon_cache: IconLoader,
     sound: SoundBank,
     tray_icon: windows::Win32::UI::WindowsAndMessaging::HICON,
 
@@ -190,7 +190,7 @@ impl AppState {
         set_slots_per_wheel(config.slots_per_wheel);
         let sound = SoundBank::new(config.sound_enabled, config.sound_volume);
         let renderer = WheelRenderer::new()?;
-        let icon_cache = IconCache::new();
+        let icon_cache = IconLoader::new();
         let tray_icon = create_tray_icon();
 
         Ok(Self {
@@ -331,26 +331,12 @@ impl AppState {
 
     fn preload_current_icons(&mut self) {
         for win in &self.windows {
-            if let Some(data) = self.icon_cache.get_or_load(
-                &win.icon_key,
-                win.hwnd,
-                &win.exe_path,
-                win.aumid.as_deref(),
-            ) {
-                self.renderer.upload_icon(&win.icon_key, data);
-            }
+            self.icon_cache.request(&win.icon_key, win.hwnd, &win.exe_path, win.aumid.as_deref());
         }
         for pin in &self.config.pinned {
-            let key = pinned_icon_key(pin);
-            if let Some(data) =
-                self.icon_cache
-                    .get_or_load(&key, 0, &pin.exe_path, pin.aumid.as_deref())
-            {
-                self.renderer.upload_icon(&key, data);
-            }
+            self.icon_cache.request(&pinned_icon_key(pin), 0, &pin.exe_path, pin.aumid.as_deref());
         }
     }
-
     fn hide_wheel(&mut self) {
         self.visible = false;
         self.preview_mode = false;
@@ -666,6 +652,12 @@ impl AppState {
     /// Advances 144Hz animations and presents a VSync-locked GPU frame when dirty.
     /// Returns `true` if `Present(1, 0)` was called (which already waited for VSync).
     fn on_frame_tick(&mut self) -> bool {
+        while let Some((key, data)) = self.icon_cache.poll() {
+            if let Some(data) = data {
+                self.renderer.upload_icon(&key, &data);
+                self.needs_redraw = true;
+            }
+        }
         if !self.visible {
             return false;
         }

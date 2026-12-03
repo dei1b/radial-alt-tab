@@ -1,5 +1,5 @@
 use crate::config::PinnedApp;
-use crate::icons::get_custom_window_hicon;
+
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::Path;
@@ -431,13 +431,11 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
     }
 
     let app_name = friendly_app_name(&exe_path, aumid.as_deref(), &title);
-    let custom_hicon = get_custom_window_hicon(hwnd).map(|h| h.0 as usize);
+
     let icon_key = if let Some(ref id) = aumid {
         format!("aumid:{}", id)
-    } else if let Some(h) = custom_hicon {
-        format!("hicon:{}:{:x}", exe_path.to_ascii_lowercase(), h)
     } else if !exe_path.is_empty() {
-        format!("exe:{}", exe_path.to_ascii_lowercase())
+        format!("window:{}:{}", exe_path.to_ascii_lowercase(), hwnd.0 as isize)
     } else {
         format!("hwnd:{}", hwnd.0 as isize)
     };
@@ -558,5 +556,38 @@ pub fn activate_or_launch_pinned(pinned: &PinnedApp, open_windows: &[WindowItem]
                 SW_SHOW,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod latency_diagnostics {
+    #[test]
+    #[ignore = "Read-only live desktop enumeration and shell icon timing"]
+    fn measure_enumeration_and_icons() {
+        use super::*;
+        use crate::icons::IconCache;
+        use std::time::Instant;
+        use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap(); }
+        {
+            let mut cache = IconCache::new();
+            let mut loader = crate::icons::IconLoader::new();
+            for run in 0..4 {
+                let start = Instant::now();
+                let items = enumerate_windows(HWND::default());
+                let enumerated = start.elapsed();
+                let queued = Instant::now();
+                for item in &items {
+                    loader.request(&item.icon_key, item.hwnd, &item.exe_path, item.aumid.as_deref());
+                }
+                println!("run={run} async_request_us={}", queued.elapsed().as_micros());
+                let icons = Instant::now();
+                for item in &items {
+                    cache.get_or_load(&item.icon_key, item.hwnd, &item.exe_path, item.aumid.as_deref());
+                }
+                println!("run={run} windows={} enumeration_us={} icons_us={}", items.len(), enumerated.as_micros(), icons.elapsed().as_micros());
+            }
+        }
+        unsafe { CoUninitialize(); }
     }
 }

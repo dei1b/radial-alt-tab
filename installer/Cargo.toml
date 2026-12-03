@@ -2,6 +2,8 @@
 name = "radial-alt-tab-setup"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
+repository = "https://github.com/dei1b/radial-alt-tab"
 description = "Installer for Radial Alt-Tab"
 
 [dependencies]

@@ -26,6 +26,53 @@ pub struct IconData {
     pub pixels: Vec<u8>,
 }
 
+// Shell extraction can block for hundreds of milliseconds. Keep COM objects and
+// the decoded cache on one worker, and transfer only owned pixel buffers.
+pub struct IconLoader {
+    requests: std::sync::mpsc::Sender<(String, isize, String, Option<String>)>,
+    results: std::sync::mpsc::Receiver<(String, Option<IconData>)>,
+    pending: std::collections::HashSet<String>,
+}
+
+impl IconLoader {
+    pub fn new() -> Self {
+        let (requests, incoming) = std::sync::mpsc::channel::<(String, isize, String, Option<String>)>();
+        let (outgoing, results) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+            unsafe {
+                if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
+                    return;
+                }
+            }
+            {
+                let mut cache = IconCache::new();
+                while let Ok((key, hwnd, path, aumid)) = incoming.recv() {
+                    let data = cache.get_or_load(&key, hwnd, &path, aumid.as_deref()).cloned();
+                    if outgoing.send((key, data)).is_err() {
+                        break;
+                    }
+                }
+            }
+            unsafe { CoUninitialize(); }
+        });
+        Self { requests, results, pending: Default::default() }
+    }
+
+    pub fn request(&mut self, key: &str, hwnd: isize, path: &str, aumid: Option<&str>) {
+        if self.pending.insert(key.to_owned())
+            && self.requests.send((key.to_owned(), hwnd, path.to_owned(), aumid.map(str::to_owned))).is_err()
+        {
+            self.pending.remove(key);
+        }
+    }
+
+    pub fn poll(&mut self) -> Option<(String, Option<IconData>)> {
+        let result = self.results.try_recv().ok()?;
+        self.pending.remove(&result.0);
+        Some(result)
+    }
+}
 pub struct IconCache {
     cache: HashMap<String, Option<IconData>>,
     wic: Option<IWICImagingFactory>,
