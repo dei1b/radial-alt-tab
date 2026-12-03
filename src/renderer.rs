@@ -1,7 +1,10 @@
 use crate::config::AppConfig;
 use crate::icons::IconData;
+use crate::preview::PreviewStatus;
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::mem::ManuallyDrop;
+use std::time::Instant;
 use windows::core::{w, Interface};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HWND, RECT};
@@ -12,13 +15,14 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
-    ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush, D2D1_ARC_SEGMENT,
-    D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES,
-    D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_ELLIPSE,
-    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2,
-    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_SWEEP_DIRECTION_CLOCKWISE,
-    D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+    ID2D1Layer, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+    D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES, D2D1_BITMAP_PROPERTIES1,
+    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_LAYER_OPTIONS_NONE,
+    D2D1_LAYER_PARAMETERS, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
+    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
 };
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1,
@@ -84,6 +88,21 @@ pub struct RenderState<'a> {
     pub toast_text: Option<&'a str>,
     pub toast_alpha: f32,
     pub selected_is_pinned: bool,
+    pub preview_enabled: bool,
+    pub preview_size: f32,
+    pub preview_position: &'a str,
+    pub preview_hwnd: isize,
+    pub preview_status: PreviewStatus,
+    pub preview_aspect: f32,
+    pub preview_title: &'a str,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PreviewCardLayout {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
 }
 
 struct BrushCache {
@@ -103,6 +122,10 @@ struct BrushCache {
     keycap_border: ID2D1SolidColorBrush,
     accent: ID2D1SolidColorBrush,
     hint: ID2D1SolidColorBrush,
+    preview_shadow: ID2D1SolidColorBrush,
+    preview_bg: ID2D1SolidColorBrush,
+    preview_inner_bg: ID2D1SolidColorBrush,
+    preview_border: ID2D1SolidColorBrush,
 }
 
 impl BrushCache {
@@ -126,6 +149,10 @@ impl BrushCache {
                 keycap_border: rt.CreateSolidColorBrush(&z, None).ok()?,
                 accent: rt.CreateSolidColorBrush(&z, None).ok()?,
                 hint: rt.CreateSolidColorBrush(&z, None).ok()?,
+                preview_shadow: rt.CreateSolidColorBrush(&z, None).ok()?,
+                preview_bg: rt.CreateSolidColorBrush(&z, None).ok()?,
+                preview_inner_bg: rt.CreateSolidColorBrush(&z, None).ok()?,
+                preview_border: rt.CreateSolidColorBrush(&z, None).ok()?,
             })
         }
     }
@@ -160,6 +187,16 @@ pub struct WheelRenderer {
     bitmap_cache: HashMap<String, ID2D1Bitmap>,
     brushes: Option<BrushCache>,
 
+    // Window preview GPU texture & smooth card glide state (released when idle)
+    preview_bitmap: Option<ID2D1Bitmap>,
+    preview_hwnd: isize,
+    preview_bmp_w: u32,
+    preview_bmp_h: u32,
+    preview_layer: Option<ID2D1Layer>,
+    anim_preview_pos: Option<(f32, f32)>,
+    preview_animating: bool,
+    last_preview_frame: Option<Instant>,
+
     fmt_app_name: IDWriteTextFormat,
     fmt_subtitle: IDWriteTextFormat,
     fmt_slot_num_bold: IDWriteTextFormat,
@@ -168,6 +205,8 @@ pub struct WheelRenderer {
     fmt_tab: IDWriteTextFormat,
     fmt_keycap: IDWriteTextFormat,
     fmt_hint: IDWriteTextFormat,
+    fmt_preview_status: IDWriteTextFormat,
+    fmt_preview_title: IDWriteTextFormat,
 }
 
 fn color(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
@@ -247,6 +286,8 @@ impl WheelRenderer {
             let fmt_tab = make_fmt(10.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, false)?;
             let fmt_keycap = make_fmt(9.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, false)?;
             let fmt_hint = make_fmt(11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, false)?;
+            let fmt_preview_status = make_fmt(13.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, false)?;
+            let fmt_preview_title = make_fmt(11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, true)?;
 
             let mut renderer = Self {
                 d2d_factory,
@@ -268,6 +309,14 @@ impl WheelRenderer {
                 backdrop_bitmap: None,
                 bitmap_cache: HashMap::new(),
                 brushes: None,
+                preview_bitmap: None,
+                preview_hwnd: 0,
+                preview_bmp_w: 0,
+                preview_bmp_h: 0,
+                preview_layer: None,
+                anim_preview_pos: None,
+                preview_animating: false,
+                last_preview_frame: None,
                 fmt_app_name,
                 fmt_subtitle,
                 fmt_slot_num_bold,
@@ -276,6 +325,8 @@ impl WheelRenderer {
                 fmt_tab,
                 fmt_keycap,
                 fmt_hint,
+                fmt_preview_status,
+                fmt_preview_title,
             };
 
             renderer.ensure_device()?;
@@ -350,6 +401,8 @@ impl WheelRenderer {
             self.dcomp_device = Some(dcomp_device);
             self.bitmap_cache.clear();
             self.brushes = None;
+            self.preview_layer = None;
+            self.clear_preview_bitmap();
             Ok(())
         }
     }
@@ -469,6 +522,9 @@ impl WheelRenderer {
         self.raw_backdrop = None;
         self.bitmap_cache.clear();
         self.brushes = None;
+        self.preview_layer = None;
+        self.clear_preview_bitmap();
+        self.reset_preview_anim();
     }
 
     /// Releases heavy full-screen swapchain backbuffers & backdrop texture while hidden in tray,
@@ -489,6 +545,9 @@ impl WheelRenderer {
         self.swap_chain = None;
         self.backdrop_bitmap = None;
         self.raw_backdrop = None;
+        self.preview_layer = None;
+        self.clear_preview_bitmap();
+        self.reset_preview_anim();
         self.surface_w = 0;
         self.surface_h = 0;
     }
@@ -676,6 +735,136 @@ impl WheelRenderer {
         }
     }
 
+    pub fn set_preview_bitmap(&mut self, hwnd: isize, width: u32, height: u32, bgra_premul: &[u8]) {
+        if hwnd == 0 || width == 0 || height == 0 {
+            return;
+        }
+        if self.preview_hwnd == hwnd && self.preview_bitmap.is_some() {
+            return;
+        }
+        let expected_len = (width as usize).saturating_mul(height as usize).saturating_mul(4);
+        if bgra_premul.len() < expected_len {
+            return;
+        }
+        let Some(ref ctx) = self.d2d_context else {
+            return;
+        };
+        unsafe {
+            let props = D2D1_BITMAP_PROPERTIES {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+            };
+            if let Ok(rt) = ctx.cast::<ID2D1RenderTarget>() {
+                if let Ok(bmp) = rt.CreateBitmap(
+                    D2D_SIZE_U { width, height },
+                    Some(bgra_premul.as_ptr() as *const _),
+                    width * 4,
+                    &props,
+                ) {
+                    self.preview_bitmap = Some(bmp);
+                    self.preview_hwnd = hwnd;
+                    self.preview_bmp_w = width;
+                    self.preview_bmp_h = height;
+                }
+            }
+        }
+    }
+
+    pub fn clear_preview_bitmap(&mut self) {
+        self.preview_bitmap = None;
+        self.preview_hwnd = 0;
+        self.preview_bmp_w = 0;
+        self.preview_bmp_h = 0;
+    }
+
+    pub fn reset_preview_anim(&mut self) {
+        self.anim_preview_pos = None;
+        self.preview_animating = false;
+        self.last_preview_frame = None;
+    }
+
+    pub fn is_preview_animating(&self) -> bool {
+        self.preview_animating
+    }
+
+    fn compute_preview_layout(&mut self, state: &RenderState) -> Option<PreviewCardLayout> {
+        let sel_slot = state.selected_slot?;
+        let has_occupied_item = state
+            .slots
+            .get(sel_slot)
+            .and_then(|opt| opt.as_ref())
+            .is_some();
+        if !state.preview_enabled
+            || !has_occupied_item
+            || state.preview_status == PreviewStatus::None
+        {
+            self.reset_preview_anim();
+            return None;
+        }
+
+        let num_slots = state.config.slots_per_wheel.max(4);
+        let slice_angle = TAU / num_slots as f32;
+        let sel_angle = -FRAC_PI_2 + (sel_slot as f32) * slice_angle;
+
+        let target = compute_preview_target(
+            state.width,
+            state.height,
+            state.dpi_scale,
+            state.config.outer_radius,
+            sel_angle,
+            state.preview_size,
+            state.preview_aspect,
+            state.preview_status,
+            state.preview_position,
+        );
+
+        let now = Instant::now();
+        let dt = self
+            .last_preview_frame
+            .map(|t| (now - t).as_secs_f32().clamp(0.0005, 0.05))
+            .unwrap_or(1.0 / 60.0);
+        self.last_preview_frame = Some(now);
+
+        if state.open_progress < 0.05 {
+            self.anim_preview_pos = None;
+        }
+
+        let (px, py) = match self.anim_preview_pos {
+            None => {
+                self.anim_preview_pos = Some((target.x, target.y));
+                self.preview_animating = false;
+                (target.x, target.y)
+            }
+            Some((ax, ay)) => {
+                let dx = target.x - ax;
+                let dy = target.y - ay;
+                if dx * dx + dy * dy < 0.36 {
+                    self.anim_preview_pos = Some((target.x, target.y));
+                    self.preview_animating = false;
+                    (target.x, target.y)
+                } else {
+                    let factor = 1.0 - (-20.0 * dt).exp();
+                    let nx = ax + dx * factor;
+                    let ny = ay + dy * factor;
+                    self.anim_preview_pos = Some((nx, ny));
+                    self.preview_animating = true;
+                    (nx, ny)
+                }
+            }
+        };
+
+        Some(PreviewCardLayout {
+            x: px,
+            y: py,
+            w: target.w,
+            h: target.h,
+        })
+    }
+
     fn create_wedge_geometry(
         &self,
         cx: f32,
@@ -769,18 +958,29 @@ impl WheelRenderer {
     /// Renders a GPU-accelerated frame and presents to DirectComposition.
     /// Set `vsync = true` to lock to native monitor refresh rate (e.g. 144 Hz).
     pub fn render(&mut self, state: &RenderState, vsync: bool) -> bool {
-        let Some(ref ctx) = self.d2d_context else {
+        if self.d2d_context.is_none() || self.swap_chain.is_none() {
             return false;
-        };
-        let Ok(rt) = ctx.cast::<ID2D1RenderTarget>() else {
-            return false;
-        };
-        let Some(ref sc) = self.swap_chain else {
-            return false;
+        }
+        let preview_layout = self.compute_preview_layout(state);
+
+        let rt: ID2D1RenderTarget = {
+            let Some(ref ctx) = self.d2d_context else {
+                return false;
+            };
+            let Ok(rt) = ctx.cast::<ID2D1RenderTarget>() else {
+                return false;
+            };
+            rt
         };
         if self.brushes.is_none() {
             self.brushes = BrushCache::new(&rt);
         }
+        if preview_layout.is_some() && self.preview_layer.is_none() {
+            self.preview_layer = unsafe { rt.CreateLayer(None).ok() };
+        }
+        let Some(ref sc) = self.swap_chain else {
+            return false;
+        };
         let Some(ref brushes) = self.brushes else {
             return false;
         };
@@ -824,6 +1024,14 @@ impl WheelRenderer {
             brushes.keycap_border.SetColor(&color(1.0, 1.0, 1.0, 0.22 * alpha_open));
             brushes.accent.SetColor(&color(ar, ag, ab, 0.95 * alpha_open));
             brushes.hint.SetColor(&color(1.0, 1.0, 1.0, 0.42 * alpha_open));
+            brushes.preview_bg.SetColor(&color(0.067, 0.067, 0.086, 0.92 * alpha_open));
+            brushes.preview_inner_bg.SetColor(&color(0.038, 0.042, 0.055, 0.90 * alpha_open));
+            brushes.preview_border.SetColor(&color(
+                (0.55 + ar * 0.45).min(1.0),
+                (0.55 + ag * 0.45).min(1.0),
+                (0.58 + ab * 0.42).min(1.0),
+                0.42 * alpha_open,
+            ));
 
             rt.BeginDraw();
             rt.SetTransform(&Matrix3x2::identity());
@@ -1414,6 +1622,177 @@ impl WheelRenderer {
                 Default::default(),
             );
 
+            // 11. Optional live Window Preview card (GTA-style dark obsidian glass)
+            if let Some(pl) = preview_layout {
+                let card_rect = rect(pl.x, pl.y, pl.x + pl.w, pl.y + pl.h);
+                let card_radius = 10.0f32;
+                let pad = 4.0f32;
+                let inner_rect = rect(
+                    pl.x + pad,
+                    pl.y + pad,
+                    (pl.x + pl.w - pad).max(pl.x + pad + 1.0),
+                    (pl.y + pl.h - pad).max(pl.y + pad + 1.0),
+                );
+                let inner_radius = (card_radius - pad + 1.0).max(4.0);
+
+                // Outer soft multi-step drop shadow behind card
+                let shadow_steps = [
+                    (12.0f32, 7.0f32, 0.11f32),
+                    (7.0f32, 5.0f32, 0.17f32),
+                    (3.0f32, 3.0f32, 0.24f32),
+                ];
+                for (spread, dy_off, a) in shadow_steps {
+                    brushes
+                        .preview_shadow
+                        .SetColor(&color(0.0, 0.0, 0.0, a * alpha_open));
+                    let sr = D2D1_ROUNDED_RECT {
+                        rect: rect(
+                            card_rect.left - spread,
+                            card_rect.top - spread * 0.5 + dy_off,
+                            card_rect.right + spread,
+                            card_rect.bottom + spread + dy_off,
+                        ),
+                        radiusX: card_radius + spread * 0.65,
+                        radiusY: card_radius + spread * 0.65,
+                    };
+                    rt.FillRoundedRectangle(&sr, &brushes.preview_shadow);
+                }
+
+                // Dark obsidian card backdrop (#111116 @ 0.92 alpha)
+                let card_rr = D2D1_ROUNDED_RECT {
+                    rect: card_rect,
+                    radiusX: card_radius,
+                    radiusY: card_radius,
+                };
+                rt.FillRoundedRectangle(&card_rr, &brushes.preview_bg);
+
+                // Recessed inner content well
+                let inner_rr = D2D1_ROUNDED_RECT {
+                    rect: inner_rect,
+                    radiusX: inner_radius,
+                    radiusY: inner_radius,
+                };
+                rt.FillRoundedRectangle(&inner_rr, &brushes.preview_inner_bg);
+
+                // Rounded-clipped inner content via reused ID2D1Layer + rounded rect geometry
+                let clip_geom = self
+                    .d2d_factory
+                    .CreateRoundedRectangleGeometry(&inner_rr)
+                    .ok();
+                let mut layer_params_geom: Option<ManuallyDrop<Option<windows::Win32::Graphics::Direct2D::ID2D1Geometry>>> = None;
+                let pushed_layer = if let (Some(geom), Some(ref layer)) = (clip_geom, &self.preview_layer) {
+                    let mut params = D2D1_LAYER_PARAMETERS {
+                        contentBounds: inner_rect,
+                        geometricMask: ManuallyDrop::new(Some(geom.into())),
+                        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                        maskTransform: Matrix3x2::identity(),
+                        opacity: 1.0,
+                        opacityBrush: ManuallyDrop::new(None),
+                        layerOptions: D2D1_LAYER_OPTIONS_NONE,
+                    };
+                    rt.PushLayer(&params, layer);
+                    layer_params_geom = Some(std::mem::replace(
+                        &mut params.geometricMask,
+                        ManuallyDrop::new(None),
+                    ));
+                    true
+                } else {
+                    false
+                };
+
+                let has_ready_bmp = state.preview_status == PreviewStatus::Ready
+                    && self.preview_hwnd == state.preview_hwnd
+                    && self.preview_bitmap.is_some();
+
+                if has_ready_bmp {
+                    if let Some(ref bmp) = self.preview_bitmap {
+                        let iw = (inner_rect.right - inner_rect.left).max(1.0);
+                        let ih = (inner_rect.bottom - inner_rect.top).max(1.0);
+                        let bw = self.preview_bmp_w.max(1) as f32;
+                        let bh = self.preview_bmp_h.max(1) as f32;
+                        let fit_scale = (iw / bw).min(ih / bh);
+                        let dw = bw * fit_scale;
+                        let dh = bh * fit_scale;
+                        let dx0 = inner_rect.left + (iw - dw) * 0.5;
+                        let dy0 = inner_rect.top + (ih - dh) * 0.5;
+                        rt.DrawBitmap(
+                            bmp,
+                            Some(&rect(dx0, dy0, dx0 + dw, dy0 + dh)),
+                            alpha_open,
+                            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                            None,
+                        );
+                    }
+                } else {
+                    let status_label = match state.preview_status {
+                        PreviewStatus::Minimized => "Minimized",
+                        PreviewStatus::Unavailable => {
+                            if selected_item.map(|i| !i.is_running).unwrap_or(false) {
+                                "Not running"
+                            } else {
+                                "Preview unavailable"
+                            }
+                        }
+                        PreviewStatus::Ready => "Preview unavailable",
+                        PreviewStatus::None => "",
+                    };
+                    let title_fallback = if !state.preview_title.is_empty() {
+                        state.preview_title
+                    } else {
+                        selected_item
+                            .map(|i| i.title.as_str())
+                            .unwrap_or("")
+                    };
+                    let mid_y = (inner_rect.top + inner_rect.bottom) * 0.5;
+                    let text_l = inner_rect.left + 14.0;
+                    let text_r = (inner_rect.right - 14.0).max(text_l + 1.0);
+
+                    if !status_label.is_empty() {
+                        let sw = to_wide(status_label);
+                        rt.DrawText(
+                            &sw,
+                            &self.fmt_preview_status,
+                            &rect(text_l, mid_y - 24.0, text_r, mid_y - 2.0),
+                            &brushes.white,
+                            Default::default(),
+                            Default::default(),
+                        );
+                    }
+                    if !title_fallback.is_empty() {
+                        let tw = to_wide(title_fallback);
+                        rt.DrawText(
+                            &tw,
+                            &self.fmt_preview_title,
+                            &rect(text_l, mid_y + 2.0, text_r, mid_y + 22.0),
+                            &brushes.muted,
+                            Default::default(),
+                            Default::default(),
+                        );
+                    }
+                }
+
+                if pushed_layer {
+                    rt.PopLayer();
+                }
+                if let Some(mut geom_slot) = layer_params_geom {
+                    ManuallyDrop::drop(&mut geom_slot);
+                }
+
+                // Crisp outer dark hairline + 1.25px accent-tinted glass border
+                let outer_card_rr = D2D1_ROUNDED_RECT {
+                    rect: rect(
+                        card_rect.left - 0.75,
+                        card_rect.top - 0.75,
+                        card_rect.right + 0.75,
+                        card_rect.bottom + 0.75,
+                    ),
+                    radiusX: card_radius + 0.75,
+                    radiusY: card_radius + 0.75,
+                };
+                rt.DrawRoundedRectangle(&outer_card_rr, &brushes.outer_dark, 1.0, None);
+                rt.DrawRoundedRectangle(&card_rr, &brushes.preview_border, 1.25, None);
+            }
+
             let hr = rt.EndDraw(None, None);
             if hr.is_err() {
                 self.discard_all();
@@ -1513,4 +1892,238 @@ pub fn shortest_angle_diff(from: f32, to: f32) -> f32 {
         diff += TAU;
     }
     diff
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_preview_target(
+    screen_w: f32,
+    screen_h: f32,
+    dpi_scale: f32,
+    outer_r: f32,
+    sel_angle: f32,
+    preview_size: f32,
+    preview_aspect: f32,
+    preview_status: PreviewStatus,
+    preview_position: &str,
+) -> PreviewCardLayout {
+    let cx = screen_w * 0.5;
+    let cy = screen_h * 0.5;
+    let dpi = dpi_scale.max(1.0);
+    let half_w_dip = (screen_w * 0.5) / dpi;
+    let half_h_dip = (screen_h * 0.5) / dpi;
+    let min_x = cx - half_w_dip;
+    let max_x = cx + half_w_dip;
+    let min_y = cy - half_h_dip;
+    let max_y = cy + half_h_dip;
+
+    let card_w = if preview_size.is_finite() {
+        preview_size.clamp(180.0, 560.0)
+    } else {
+        320.0
+    };
+    let raw_aspect = match preview_status {
+        PreviewStatus::Ready if preview_aspect.is_finite() && preview_aspect > 0.1 => {
+            preview_aspect
+        }
+        _ => 16.0 / 9.0,
+    };
+    let aspect = raw_aspect.clamp(1.15, 2.35);
+    let card_h = ((card_w - 8.0) / aspect + 8.0).clamp(110.0, 400.0);
+
+    let gap = 26.0f32;
+    let (mut tx, mut ty) = match preview_position {
+        "right" => (cx + outer_r + gap, cy - card_h * 0.5),
+        "left" => (cx - outer_r - gap - card_w, cy - card_h * 0.5),
+        "top" => (cx - card_w * 0.5, cy - outer_r - gap - card_h),
+        "bottom" => (cx - card_w * 0.5, cy + outer_r + 52.0),
+        _ => {
+            // "follow" (default): track selected wedge cleanly outside the wheel
+            let cos_a = sel_angle.cos();
+            let sin_a = sel_angle.sin();
+            if cos_a >= 0.30 {
+                (
+                    cx + outer_r + gap,
+                    cy + sin_a * outer_r * 0.55 - card_h * 0.5,
+                )
+            } else if cos_a <= -0.30 {
+                (
+                    cx - outer_r - gap - card_w,
+                    cy + sin_a * outer_r * 0.55 - card_h * 0.5,
+                )
+            } else if sin_a < 0.0 {
+                let top_y = cy - outer_r - gap - card_h;
+                if top_y < min_y + 20.0 {
+                    // Gracefully fall back to right of wheel when top edge would clip
+                    (cx + outer_r + gap, cy - card_h * 0.5)
+                } else {
+                    (cx + cos_a * outer_r * 0.55 - card_w * 0.5, top_y)
+                }
+            } else {
+                let bot_y = cy + outer_r + 52.0;
+                if bot_y + card_h > max_y - 20.0 {
+                    // Gracefully fall back to right of wheel when bottom edge would clip
+                    (cx + outer_r + gap, cy - card_h * 0.5)
+                } else {
+                    (cx + cos_a * outer_r * 0.55 - card_w * 0.5, bot_y)
+                }
+            }
+        }
+    };
+
+    let margin = 16.0f32;
+    let clamp_min_x = min_x + margin;
+    let clamp_max_x = (max_x - card_w - margin).max(clamp_min_x);
+    let clamp_min_y = min_y + margin;
+    let clamp_max_y = (max_y - card_h - margin).max(clamp_min_y);
+    tx = tx.clamp(clamp_min_x, clamp_max_x);
+    ty = ty.clamp(clamp_min_y, clamp_max_y);
+
+    PreviewCardLayout {
+        x: tx,
+        y: ty,
+        w: card_w,
+        h: card_h,
+    }
+}
+
+#[cfg(test)]
+mod preview_layout_tests {
+    use super::*;
+
+    #[test]
+    fn follow_right_wedge_places_card_directly_right_of_wheel() {
+        // Slot 2 in an 8-slot wheel has angle 0.0 (3 o'clock, matching user mockup)
+        let l = compute_preview_target(
+            1920.0,
+            1080.0,
+            1.0,
+            264.0,
+            0.0,
+            320.0,
+            16.0 / 9.0,
+            PreviewStatus::Ready,
+            "follow",
+        );
+        assert!((l.x - (960.0 + 264.0 + 26.0)).abs() < 0.1);
+        assert!((l.y - (540.0 - l.h * 0.5)).abs() < 0.1);
+        assert!((l.w - 320.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn follow_left_wedge_places_card_left_of_wheel() {
+        let l = compute_preview_target(
+            1920.0,
+            1080.0,
+            1.0,
+            264.0,
+            PI,
+            320.0,
+            16.0 / 9.0,
+            PreviewStatus::Ready,
+            "follow",
+        );
+        assert!((l.x - (960.0 - 264.0 - 26.0 - 320.0)).abs() < 0.1);
+        assert!((l.y - (540.0 - l.h * 0.5)).abs() < 0.1);
+    }
+
+    #[test]
+    fn follow_top_and_bottom_fallback_to_right_when_screen_is_short() {
+        // 1080p at 150% DPI has 720 DIP height: half_h = 360, outer_r = 264 -> top/bottom clip!
+        let top = compute_preview_target(
+            1920.0,
+            1080.0,
+            1.5,
+            264.0,
+            -FRAC_PI_2,
+            320.0,
+            16.0 / 9.0,
+            PreviewStatus::Ready,
+            "follow",
+        );
+        // Should gracefully fall back to the right of the wheel (clamped inside DPI bounds)
+        assert!(top.x > 960.0);
+
+        let bot = compute_preview_target(
+            1920.0,
+            1080.0,
+            1.5,
+            264.0,
+            FRAC_PI_2,
+            320.0,
+            16.0 / 9.0,
+            PreviewStatus::Ready,
+            "follow",
+        );
+        assert!(bot.x > 960.0);
+    }
+
+    #[test]
+    fn follow_top_and_bottom_place_above_and_below_when_space_available() {
+        // 2560x1440 at 100% DPI has plenty of vertical room
+        let top = compute_preview_target(
+            2560.0,
+            1440.0,
+            1.0,
+            264.0,
+            -FRAC_PI_2,
+            320.0,
+            16.0 / 9.0,
+            PreviewStatus::Ready,
+            "follow",
+        );
+        assert!((top.x - (1280.0 - 160.0)).abs() < 0.1);
+        assert!(top.y + top.h < 720.0 - 264.0);
+
+        let bot = compute_preview_target(
+            2560.0,
+            1440.0,
+            1.0,
+            264.0,
+            FRAC_PI_2,
+            320.0,
+            16.0 / 9.0,
+            PreviewStatus::Ready,
+            "follow",
+        );
+        assert!((bot.x - (1280.0 - 160.0)).abs() < 0.1);
+        assert!(bot.y >= 720.0 + 264.0 + 52.0 - 0.1);
+    }
+
+    #[test]
+    fn fixed_positions_and_clamping_respect_dpi_bounds() {
+        // 1920x1080 @ 150% DPI: DIP x range is [320, 1600], y range is [180, 900]
+        let r = compute_preview_target(
+            1920.0,
+            1080.0,
+            1.5,
+            264.0,
+            0.0,
+            560.0,
+            16.0 / 9.0,
+            PreviewStatus::Ready,
+            "right",
+        );
+        assert!(r.x >= 320.0 + 16.0 - 0.1);
+        assert!(r.x + r.w <= 1600.0 - 16.0 + 0.1);
+        assert!(r.y >= 180.0 + 16.0 - 0.1);
+        assert!(r.y + r.h <= 900.0 - 16.0 + 0.1);
+    }
+
+    #[test]
+    fn minimized_uses_default_16_9_aspect_and_clamps_dimensions() {
+        let m = compute_preview_target(
+            1920.0,
+            1080.0,
+            1.0,
+            264.0,
+            0.0,
+            999.0,
+            0.2, // ignored for Minimized
+            PreviewStatus::Minimized,
+            "right",
+        );
+        assert!((m.w - 560.0).abs() < 0.1);
+        let expected_h = (552.0_f32 / (16.0 / 9.0) + 8.0).clamp(110.0, 400.0);
+        assert!((m.h - expected_h).abs() < 0.1);
+    }
 }

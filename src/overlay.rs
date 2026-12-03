@@ -10,6 +10,7 @@ use crate::hook::{
     WM_RADIAL_TOGGLE_PIN, WM_TRAY_ICON,
 };
 use crate::icons::IconLoader;
+use crate::preview::{PreviewCache, PreviewStatus};
 use crate::renderer::{shortest_angle_diff, RenderState, SlotRenderItem, WheelMode, WheelRenderer};
 use crate::settings_ui;
 use crate::windows_enum::{
@@ -159,6 +160,7 @@ struct AppState {
     config: AppConfig,
     renderer: WheelRenderer,
     icon_cache: IconLoader,
+    preview_cache: PreviewCache,
     sound: SoundBank,
     tray_icon: windows::Win32::UI::WindowsAndMessaging::HICON,
 
@@ -179,6 +181,12 @@ struct AppState {
     mouse_aim_engaged: bool,
     needs_redraw: bool,
 
+    active_preview_hwnd: isize,
+    active_preview_status: PreviewStatus,
+    active_preview_aspect: f32,
+    active_preview_title: String,
+    preview_needs_reupload: bool,
+
     toast_text: Option<String>,
     toast_time: Option<Instant>,
 }
@@ -191,6 +199,7 @@ impl AppState {
         let sound = SoundBank::new(config.sound_enabled, config.sound_volume);
         let renderer = WheelRenderer::new()?;
         let icon_cache = IconLoader::new();
+        let preview_cache = PreviewCache::new();
         let tray_icon = create_tray_icon();
 
         Ok(Self {
@@ -198,6 +207,7 @@ impl AppState {
             config,
             renderer,
             icon_cache,
+            preview_cache,
             sound,
             tray_icon,
             visible: false,
@@ -220,6 +230,11 @@ impl AppState {
             open_cursor: POINT::default(),
             mouse_aim_engaged: false,
             needs_redraw: false,
+            active_preview_hwnd: 0,
+            active_preview_status: PreviewStatus::None,
+            active_preview_aspect: 16.0 / 9.0,
+            active_preview_title: String::new(),
+            preview_needs_reupload: false,
             toast_text: None,
             toast_time: None,
         })
@@ -299,6 +314,8 @@ impl AppState {
 
         let _ = self.renderer.ensure_target(self.hwnd, w as u32, h as u32);
         self.preload_current_icons();
+        self.clear_preview_state();
+        self.refresh_selected_preview();
 
         // Capture real desktop underneath BEFORE showing the overlay window!
         if self.config.blur_backdrop && self.config.blur_radius > 0.5 {
@@ -337,11 +354,80 @@ impl AppState {
             self.icon_cache.request(&pinned_icon_key(pin), 0, &pin.exe_path, pin.aumid.as_deref());
         }
     }
+    fn clear_preview_state(&mut self) {
+        self.preview_cache.clear();
+        self.active_preview_hwnd = 0;
+        self.active_preview_status = PreviewStatus::None;
+        self.active_preview_aspect = 16.0 / 9.0;
+        self.active_preview_title.clear();
+        self.preview_needs_reupload = false;
+        self.renderer.clear_preview_bitmap();
+        self.renderer.reset_preview_anim();
+    }
+
+    fn refresh_selected_preview(&mut self) {
+        if !self.visible || !self.config.preview_enabled {
+            self.active_preview_hwnd = 0;
+            self.active_preview_status = PreviewStatus::None;
+            self.active_preview_aspect = 16.0 / 9.0;
+            self.active_preview_title.clear();
+            self.renderer.clear_preview_bitmap();
+            return;
+        }
+
+        let target: Option<(isize, String)> = match self.mode {
+            WheelMode::Apps => self
+                .windows
+                .get(self.selected_global)
+                .map(|w| (w.hwnd, w.title.clone())),
+            WheelMode::Pinned => self.config.pinned.get(self.selected_global).map(|pin| {
+                if let Some(win) = self.windows.iter().find(|w| matches_window(pin, w)) {
+                    (win.hwnd, win.title.clone())
+                } else {
+                    (0, pin.name.clone())
+                }
+            }),
+        };
+
+        let Some((hwnd, title)) = target else {
+            self.active_preview_hwnd = 0;
+            self.active_preview_status = PreviewStatus::None;
+            self.active_preview_aspect = 16.0 / 9.0;
+            self.active_preview_title.clear();
+            self.renderer.clear_preview_bitmap();
+            return;
+        };
+
+        self.active_preview_hwnd = hwnd;
+        self.active_preview_title = title;
+
+        if hwnd == 0 {
+            self.active_preview_status = PreviewStatus::Unavailable;
+            self.active_preview_aspect = 16.0 / 9.0;
+            self.renderer.clear_preview_bitmap();
+            return;
+        }
+
+        let cached = self.preview_cache.get_or_capture(hwnd);
+        self.active_preview_status = cached.status;
+        if cached.status == PreviewStatus::Ready {
+            if let Some(ref img) = cached.image {
+                self.active_preview_aspect = img.aspect_ratio();
+                self.renderer
+                    .set_preview_bitmap(hwnd, img.width, img.height, &img.bgra_premul);
+                return;
+            }
+        }
+        self.active_preview_aspect = 16.0 / 9.0;
+        self.renderer.clear_preview_bitmap();
+    }
+
     fn hide_wheel(&mut self) {
         self.visible = false;
         self.preview_mode = false;
         self.needs_redraw = false;
         self.windows.clear();
+        self.clear_preview_state();
         self.renderer.clear_backdrop();
         clear_wheel_if_session(self.active_session);
         self.active_session = 0;
@@ -392,6 +478,7 @@ impl AppState {
             let _ = GetCursorPos(&mut self.open_cursor);
         }
         self.mouse_aim_engaged = false;
+        self.refresh_selected_preview();
         self.needs_redraw = true;
         self.sound.play(SoundKind::Tick);
     }
@@ -410,6 +497,7 @@ impl AppState {
             self.selected_global = 0;
         }
         self.preload_current_icons();
+        self.refresh_selected_preview();
         self.needs_redraw = true;
         self.sound.play(SoundKind::Tab);
     }
@@ -426,6 +514,7 @@ impl AppState {
             if commit_immediately {
                 self.commit();
             } else {
+                self.refresh_selected_preview();
                 self.needs_redraw = true;
             }
         }
@@ -488,6 +577,7 @@ impl AppState {
                     }
                     let _ = save_config(&self.config);
                     self.show_toast("Unpinned from wheel");
+                    self.refresh_selected_preview();
                 }
             }
         }
@@ -501,6 +591,7 @@ impl AppState {
         }
         if let Some(win) = self.windows.get(self.selected_global).cloned() {
             close_window(win.hwnd);
+            self.preview_cache.invalidate(win.hwnd);
             self.windows.remove(self.selected_global);
             if self.windows.is_empty() {
                 self.hide_wheel();
@@ -509,6 +600,7 @@ impl AppState {
             if self.selected_global >= self.windows.len() {
                 self.selected_global = self.windows.len() - 1;
             }
+            self.refresh_selected_preview();
             self.show_toast("Closed window");
             self.needs_redraw = true;
         }
@@ -586,6 +678,7 @@ impl AppState {
         let candidate = page * num_slots + slot;
         if candidate < self.current_list_len() && candidate != self.selected_global {
             self.selected_global = candidate;
+            self.refresh_selected_preview();
             self.needs_redraw = true;
             self.sound.play(SoundKind::Tick);
         }
@@ -639,7 +732,10 @@ impl AppState {
             self.selected_global = idx;
             match button {
                 WM_LBUTTONDOWN => self.commit(),
-                WM_RBUTTONDOWN => self.toggle_pin_selected(),
+                WM_RBUTTONDOWN => {
+                    self.refresh_selected_preview();
+                    self.toggle_pin_selected();
+                }
                 WM_MBUTTONDOWN => self.close_selected_window(),
                 _ => {}
             }
@@ -724,6 +820,10 @@ impl AppState {
             }
         }
 
+        if self.renderer.is_preview_animating() {
+            self.needs_redraw = true;
+        }
+
         if self.needs_redraw {
             self.needs_redraw = false;
             self.render_now(true);
@@ -740,6 +840,10 @@ impl AppState {
         let h = (self.monitor_rect.bottom - self.monitor_rect.top).max(1) as f32;
         if self.renderer.ensure_target(self.hwnd, w as u32, h as u32).is_err() {
             return;
+        }
+        if self.preview_needs_reupload {
+            self.preview_needs_reupload = false;
+            self.refresh_selected_preview();
         }
 
         let num_slots = self.config.slots_per_wheel.max(4);
@@ -839,11 +943,20 @@ impl AppState {
             toast_text,
             toast_alpha,
             selected_is_pinned,
+            preview_enabled: self.config.preview_enabled,
+            preview_size: self.config.preview_size,
+            preview_position: &self.config.preview_position,
+            preview_hwnd: self.active_preview_hwnd,
+            preview_status: self.active_preview_status,
+            preview_aspect: self.active_preview_aspect,
+            preview_title: &self.active_preview_title,
         };
 
         if !self.renderer.render(&render_state, vsync) {
-            // Re-upload icons if Direct2D device was recreated
+            // Re-upload icons and active preview if Direct2D device was recreated
             self.preload_current_icons();
+            self.preview_needs_reupload = true;
+            self.needs_redraw = true;
         }
     }
 
@@ -853,6 +966,9 @@ impl AppState {
         set_slots_per_wheel(self.config.slots_per_wheel);
         self.sound
             .rebuild(self.config.sound_enabled, self.config.sound_volume);
+        if !self.config.preview_enabled {
+            self.clear_preview_state();
+        }
         if self.visible {
             let blur = if self.config.blur_backdrop {
                 self.config.blur_radius
@@ -860,6 +976,9 @@ impl AppState {
                 0.0
             };
             self.renderer.reblur_cached_backdrop(blur);
+            if self.config.preview_enabled {
+                self.refresh_selected_preview();
+            }
             self.needs_redraw = true;
         }
         self.preload_current_icons();

@@ -6,8 +6,9 @@ A native, ultra-lightweight GTA-style radial weapon wheel `Alt+Tab` window switc
 
 ## Features
 - **GTA Weapon-Wheel Layout**: Obsidian radial ring with luminous blue highlight sweep, directional inner hub glow, and smooth per-slot icon hover scaling.
+- **Optional Live Window Preview**: Displays a floating GPU-rendered thumbnail card of the selected window with configurable size (`180`–`560` px) and placement (`follow` beside the active wedge, or anchored `right`/`left`/`top`/`bottom`).
 - **Native VSync GPU Rendering**: Direct3D 11 + Direct2D 1.1 + DirectComposition flip-model swapchain locked to your monitor's refresh rate with low idle CPU usage and delayed release of full-screen GPU resources after the wheel closes.
-- **In-App Settings UI**: Right-click the tray icon → **Settings...** to visually customize accent color (8 swatches), blur radius, backdrop dim, wheel size, slot count (`6`/`8`/`10`/`12`), trigger hotkey, mouse aim, sound effects, and Windows startup.
+- **In-App Settings UI**: Right-click the tray icon → **Settings...** to visually customize accent color (8 swatches), blur radius, backdrop dim, wheel size, slot count (`6`/`8`/`10`/`12`), window preview (toggle, size, position), trigger hotkey, mouse aim, sound effects, and Windows startup.
 - **Optional GTA-Style Sound Effects**: Synthesized zero-dependency open, tick, tab, and select audio feedback with adjustable volume.
 - **Customizable Trigger Hotkeys**: Choose between `Alt+Tab`, `Alt+` `, `Caps Lock`, or `Alt+Space`.
 - **Subtle Desktop Blur**: Fast, tunable Gaussian blur behind the wheel so your open windows softly show through.
@@ -59,9 +60,16 @@ All options can be configured via **Tray → Settings...** or edited directly:
   "sound_enabled": true,
   "sound_volume": 0.45,
   "trigger_hotkey": "alt_tab",
+  "preview_enabled": true,
+  "preview_size": 320.0,
+  "preview_position": "follow",
   "pinned": []
 }
 ```
+
+- `preview_enabled`: Show or hide the live thumbnail preview card while the wheel is open (default `true`).
+- `preview_size`: Preview card width in DIPs, clamped to `180.0`–`560.0` (default `320.0`).
+- `preview_position`: Card placement — `"follow"` (beside the selected wedge), `"right"`, `"left"`, `"top"`, or `"bottom"` (default `"follow"`).
 
 ## Build from Source
 

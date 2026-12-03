@@ -5,6 +5,7 @@ mod config;
 mod hook;
 mod icons;
 mod overlay;
+mod preview;
 mod renderer;
 mod settings_ui;
 mod windows_enum;

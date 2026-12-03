@@ -45,6 +45,12 @@ pub struct AppConfig {
     pub sound_volume: f32,
     #[serde(default = "default_hotkey")]
     pub trigger_hotkey: String,
+    #[serde(default = "default_true")]
+    pub preview_enabled: bool,
+    #[serde(default = "default_preview_size")]
+    pub preview_size: f32,
+    #[serde(default = "default_preview_position")]
+    pub preview_position: String,
     #[serde(default)]
     pub pinned: Vec<PinnedApp>,
 }
@@ -79,6 +85,12 @@ fn default_sound_volume() -> f32 {
 fn default_hotkey() -> String {
     "alt_tab".to_string()
 }
+fn default_preview_size() -> f32 {
+    320.0
+}
+fn default_preview_position() -> String {
+    "follow".to_string()
+}
 
 impl Default for AppConfig {
     fn default() -> Self {
@@ -95,6 +107,9 @@ impl Default for AppConfig {
             sound_enabled: true,
             sound_volume: default_sound_volume(),
             trigger_hotkey: default_hotkey(),
+            preview_enabled: true,
+            preview_size: default_preview_size(),
+            preview_position: default_preview_position(),
             pinned: Vec::new(),
         }
     }
@@ -119,6 +134,15 @@ pub fn clamp_config(cfg: &mut AppConfig) {
     cfg.backdrop_opacity = cfg.backdrop_opacity.clamp(0.10, 0.90);
     cfg.blur_radius = cfg.blur_radius.clamp(0.0, 36.0);
     cfg.sound_volume = cfg.sound_volume.clamp(0.0, 1.0);
+    if !cfg.preview_size.is_finite() {
+        cfg.preview_size = default_preview_size();
+    }
+    cfg.preview_size = cfg.preview_size.clamp(180.0, 560.0);
+    let pos = cfg.preview_position.trim().to_ascii_lowercase();
+    cfg.preview_position = match pos.as_str() {
+        "follow" | "right" | "left" | "top" | "bottom" => pos,
+        _ => default_preview_position(),
+    };
 }
 
 pub fn load_config_from(path: &std::path::Path) -> AppConfig {
@@ -303,6 +327,64 @@ mod tests {
         assert!((loaded.inner_radius - 105.0).abs() < 0.01);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preview_config_defaults_and_clamping() {
+        let def = AppConfig::default();
+        assert!(def.preview_enabled);
+        assert!((def.preview_size - 320.0).abs() < 0.01);
+        assert_eq!(def.preview_position, "follow");
+
+        let mut low = AppConfig::default();
+        low.preview_size = 50.0;
+        low.preview_position = "bogus".to_string();
+        clamp_config(&mut low);
+        assert!((low.preview_size - 180.0).abs() < 0.01);
+        assert_eq!(low.preview_position, "follow");
+
+        let mut high = AppConfig::default();
+        high.preview_size = 999.0;
+        high.preview_position = "RIGHT".to_string();
+        clamp_config(&mut high);
+        assert!((high.preview_size - 560.0).abs() < 0.01);
+        assert_eq!(high.preview_position, "right");
+
+        for valid in ["follow", "right", "left", "top", "bottom"] {
+            let mut c = AppConfig::default();
+            c.preview_position = valid.to_string();
+            clamp_config(&mut c);
+            assert_eq!(c.preview_position, valid);
+        }
+
+        let mut nan_cfg = AppConfig::default();
+        nan_cfg.preview_size = f32::NAN;
+        clamp_config(&mut nan_cfg);
+        assert!((nan_cfg.preview_size - 320.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn legacy_json_without_preview_fields_deserializes_with_defaults() {
+        let legacy = r#"{
+            "slots_per_wheel": 8,
+            "outer_radius": 264.0,
+            "inner_radius": 136.0,
+            "accent_color": [104, 162, 220],
+            "backdrop_opacity": 0.46,
+            "blur_backdrop": true,
+            "blur_radius": 8.0,
+            "mouse_aim": true,
+            "mouse_deadzone": 28.0,
+            "sound_enabled": true,
+            "sound_volume": 0.45,
+            "trigger_hotkey": "alt_tab",
+            "pinned": []
+        }"#;
+        let mut cfg: AppConfig = serde_json::from_str(legacy).unwrap();
+        clamp_config(&mut cfg);
+        assert!(cfg.preview_enabled);
+        assert!((cfg.preview_size - 320.0).abs() < 0.01);
+        assert_eq!(cfg.preview_position, "follow");
     }
 }
 
